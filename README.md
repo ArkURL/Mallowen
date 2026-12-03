@@ -99,6 +99,11 @@ go tool mygo native check internal/reminders/localnotify
 - 当前版本不发起网络请求，也没有遥测
 - 未来的云同步将作为可选的自托管服务提供
 
+## 设计预览
+
+- [主界面与设置面板 HTML 预览](design/index.html)
+- [设计说明与实现映射](design/README.md)
+
 ## 路线图
 
 - [x] macOS 项目与嵌套 todo

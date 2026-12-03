@@ -100,6 +100,11 @@ go tool mygo native check internal/reminders/localnotify
 - The current version makes no network requests and has no telemetry
 - Cloud sync will be an optional, self-hosted service
 
+## Design preview
+
+- [HTML preview of the main window and settings](design/index.html)
+- [Design notes and implementation mapping](design/README.md)
+
 ## Roadmap
 
 - [x] macOS projects and nested todos

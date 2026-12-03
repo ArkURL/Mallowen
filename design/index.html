@@ -1,0 +1,885 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mallowen · Design Preview</title>
+<style>
+  :root {
+    color-scheme: light;
+    --stage: #e6e2da;
+    --window: #f8f7f3;
+    --sidebar: #f0eee8;
+    --surface: #ffffff;
+    --surface-2: #f4f2ec;
+    --surface-3: #eae7df;
+    --text: #201f1b;
+    --text-2: #56534c;
+    --muted: #8e8a80;
+    --line: rgba(32,31,27,.08);
+    --line-2: rgba(32,31,27,.15);
+    --accent: #2f6f5e;
+    --accent-2: #245747;
+    --accent-soft: rgba(47,111,94,.11);
+    --accent-softer: rgba(47,111,94,.06);
+    --danger: #b4483f;
+    --danger-soft: rgba(180,72,63,.1);
+    --amber: #a96f1c;
+    --amber-soft: rgba(169,111,28,.12);
+    --blue: #3d6d9e;
+    --blue-soft: rgba(61,109,158,.12);
+    --rose: #a24f68;
+    --rose-soft: rgba(162,79,104,.12);
+    --shadow: 0 32px 90px rgba(37,33,26,.22), 0 3px 10px rgba(37,33,26,.08);
+    --shadow-sm: 0 1px 2px rgba(37,33,26,.05), 0 8px 24px rgba(37,33,26,.06);
+    --radius: 14px;
+  }
+  body.dark {
+    color-scheme: dark;
+    --stage: #0e0f0d;
+    --window: #161714;
+    --sidebar: #191a16;
+    --surface: #1d1e1a;
+    --surface-2: #232420;
+    --surface-3: #2a2b26;
+    --text: #f1efe8;
+    --text-2: #b9b5aa;
+    --muted: #8d897f;
+    --line: rgba(255,255,255,.08);
+    --line-2: rgba(255,255,255,.14);
+    --accent: #74b7a1;
+    --accent-2: #8acbb5;
+    --accent-soft: rgba(116,183,161,.14);
+    --accent-softer: rgba(116,183,161,.07);
+    --danger: #e08076;
+    --danger-soft: rgba(224,128,118,.12);
+    --amber: #d3a45b;
+    --amber-soft: rgba(211,164,91,.14);
+    --blue: #79a8d6;
+    --blue-soft: rgba(121,168,214,.14);
+    --rose: #d98ba2;
+    --rose-soft: rgba(217,139,162,.14);
+    --shadow: 0 32px 90px rgba(0,0,0,.55), 0 3px 10px rgba(0,0,0,.3);
+    --shadow-sm: 0 1px 2px rgba(0,0,0,.25), 0 8px 24px rgba(0,0,0,.18);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: var(--text);
+    background: radial-gradient(1100px 620px at 50% -10%, #f3efe7 0, var(--stage) 55%, #ddd8cf 100%);
+    -webkit-font-smoothing: antialiased;
+  }
+  body.dark {
+    background: radial-gradient(1100px 620px at 50% -10%, #1d1f1b 0, var(--stage) 55%, #080907 100%);
+  }
+  button, input, select, textarea { font: inherit; }
+  button { color: inherit; }
+  svg { display: block; }
+  .icon { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .icon-sm { width: 12px; height: 12px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .preview-bar {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 50;
+    display: flex; align-items: center; gap: 18px;
+    padding: 6px 8px 6px 14px; border: 1px solid var(--line); border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    backdrop-filter: blur(18px); box-shadow: var(--shadow-sm);
+    font-size: 11px; color: var(--text-2); white-space: nowrap;
+  }
+  .preview-brand { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); }
+  .preview-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .preview-controls { display: flex; align-items: center; gap: 6px; }
+  .preview-controls .segmented button { height: 24px; }
+  .preview-theme {
+    height: 28px; padding: 0 10px; display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+    cursor: pointer; font-size: 11px; color: var(--text-2);
+  }
+  .preview-theme:hover { border-color: var(--line-2); }
+  .stage { min-height: 100vh; display: grid; place-items: center; padding: 84px 28px 44px; }
+  .screen { width: 100%; display: flex; justify-content: center; }
+  .screen[hidden] { display: none; }
+  .window {
+    width: min(1340px, 100%); height: min(840px, calc(100vh - 128px)); min-height: 620px;
+    background: var(--window); border: 1px solid var(--line); border-radius: 18px;
+    box-shadow: var(--shadow); overflow: hidden; display: grid;
+  }
+  .app { grid-template-columns: 236px minmax(0, 1fr) 360px; }
+  .traffic { display: flex; gap: 7px; padding: 2px 6px 15px; }
+  .traffic i { width: 11px; height: 11px; display: block; border-radius: 50%; }
+  .traffic i:nth-child(1) { background: #ff5f57; }
+  .traffic i:nth-child(2) { background: #febc2e; }
+  .traffic i:nth-child(3) { background: #28c840; }
+  .sidebar {
+    background: var(--sidebar); border-right: 1px solid var(--line);
+    display: flex; flex-direction: column; min-height: 0; padding: 16px 12px 13px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px 15px; }
+  .mark {
+    width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
+    background: linear-gradient(145deg, var(--accent), var(--accent-2));
+    color: #fff; font-size: 13px; font-weight: 750; letter-spacing: -.04em;
+    box-shadow: 0 4px 12px var(--accent-soft);
+  }
+  body.dark .mark { color: #10231d; }
+  .brand-name { font-size: 14px; font-weight: 650; letter-spacing: -.01em; line-height: 1.1; }
+  .brand-sub { font-size: 9.5px; color: var(--muted); margin-top: 3px; letter-spacing: .06em; text-transform: uppercase; }
+  .search {
+    display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px;
+    margin-bottom: 14px; border-radius: 8px; border: 1px solid transparent;
+    background: color-mix(in srgb, var(--surface) 62%, transparent);
+    color: var(--muted); font-size: 11.5px; cursor: text;
+  }
+  body.dark .search { background: rgba(255,255,255,.04); }
+  .search .icon { width: 13px; height: 13px; }
+  .nav { display: flex; flex-direction: column; gap: 2px; }
+  .nav-item {
+    display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px;
+    border-radius: 7px; color: var(--text-2); font-size: 12.5px; cursor: pointer;
+    user-select: none;
+  }
+  .nav-item:hover { background: var(--accent-softer); }
+  .nav-item.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(32,31,27,.05); }
+  .nav-item .icon { width: 15px; height: 15px; color: var(--muted); }
+  .nav-item.active .icon { color: var(--accent); }
+  .nav-item .count { margin-left: auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .section-label {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 8px 6px; color: var(--muted); font-size: 9.5px; font-weight: 650;
+    letter-spacing: .11em; text-transform: uppercase;
+  }
+  .section-label button {
+    width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent;
+    color: var(--muted); display: grid; place-items: center; cursor: pointer;
+  }
+  .section-label button:hover { background: var(--accent-softer); color: var(--accent); }
+  .project {
+    display: flex; align-items: center; gap: 9px; height: 29px; padding: 0 8px;
+    border-radius: 7px; color: var(--text-2); font-size: 12px; cursor: pointer;
+  }
+  .project:hover { background: var(--accent-softer); }
+  .project.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+  .dot.jade { background: var(--accent); }
+  .dot.amber { background: var(--amber); }
+  .dot.blue { background: var(--blue); }
+  .dot.rose { background: var(--rose); }
+  .dot.gray { background: var(--muted); }
+  .project .count { margin-left: auto; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .sidebar-footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; }
+  .sync { display: flex; align-items: center; gap: 7px; padding: 2px 8px 7px; color: var(--muted); font-size: 10px; }
+  .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .footer-row {
+    display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px;
+    border: 0; border-radius: 7px; background: transparent; color: var(--text-2);
+    font-size: 12px; cursor: pointer; text-align: left;
+  }
+  .footer-row:hover { background: var(--accent-softer); }
+  .footer-row .icon { width: 14px; height: 14px; color: var(--muted); }
+  .footer-row .kbd { margin-left: auto; }
+  .avatar {
+    width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+    background: var(--surface-3); color: var(--text-2); font-size: 9px; font-weight: 700;
+  }
+  .workspace { min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--window); padding: 24px 28px 0; }
+  .workspace-header { display: flex; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+  .eyebrow { color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; margin-bottom: 5px; }
+  h1 { margin: 0; font-size: 26px; line-height: 1.12; letter-spacing: -.025em; font-weight: 680; }
+  .sub { margin-top: 5px; color: var(--muted); font-size: 11px; }
+  .header-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; padding-top: 3px; }
+  .icon-btn {
+    width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid transparent;
+    border-radius: 7px; background: transparent; color: var(--text-2); cursor: pointer;
+  }
+  .icon-btn:hover { background: var(--surface-2); border-color: var(--line); color: var(--text); }
+  .summary { display: flex; align-items: center; gap: 7px; margin-bottom: 17px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+    border-radius: 999px; background: var(--surface-2); color: var(--text-2); font-size: 10px;
+  }
+  .pill.warn { background: var(--amber-soft); color: var(--amber); }
+  .progress { width: 88px; height: 4px; border-radius: 999px; background: var(--surface-3); overflow: hidden; margin-left: 3px; }
+  .progress i { display: block; height: 100%; width: 62%; border-radius: inherit; background: var(--accent); }
+  .quick-add {
+    height: 44px; display: flex; align-items: center; gap: 10px; padding: 0 12px;
+    border: 1px solid var(--line); border-radius: 11px; background: var(--surface);
+    box-shadow: var(--shadow-sm); margin-bottom: 18px;
+  }
+  .quick-add .plus {
+    width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center;
+    background: var(--accent-soft); color: var(--accent); flex: none;
+  }
+  .quick-add input {
+    flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text);
+    font-size: 12.5px;
+  }
+  .quick-add input::placeholder { color: var(--muted); }
+  .kbd {
+    display: inline-flex; align-items: center; height: 18px; padding: 0 5px;
+    border: 1px solid var(--line); border-bottom-color: var(--line-2); border-radius: 4px;
+    background: var(--surface-2); color: var(--muted); font-size: 9px; font-family: inherit;
+    white-space: nowrap;
+  }
+  .list { flex: 1; min-height: 0; overflow: auto; margin: 0 -8px; padding: 0 8px 26px; }
+  .group-head {
+    display: flex; align-items: center; gap: 8px; padding: 9px 8px 5px;
+    color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase;
+  }
+  .group-head .line { flex: 1; height: 1px; background: var(--line); }
+  .task-block { margin-bottom: 1px; }
+  .task-row {
+    display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 10px;
+    align-items: start; padding: 8px 10px; border-radius: 9px; position: relative;
+    cursor: default;
+  }
+  .task-row:hover { background: var(--surface); }
+  .task-row.selected { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+  .check {
+    width: 17px; height: 17px; margin-top: 1px; padding: 0; border-radius: 50%;
+    border: 1.5px solid var(--line-2); background: transparent; color: transparent;
+    display: grid; place-items: center; cursor: pointer;
+  }
+  .check:hover { border-color: var(--accent); color: var(--accent); }
+  .check .icon { width: 10px; height: 10px; stroke-width: 2.4; }
+  .task-row.done .check { background: var(--accent); border-color: var(--accent); color: #fff; }
+  body.dark .task-row.done .check { color: #10231d; }
+  .task-title { font-size: 12.8px; line-height: 1.45; color: var(--text); }
+  .task-row.selected .task-title { font-weight: 600; }
+  .task-row.done .task-title { color: var(--muted); text-decoration: line-through; text-decoration-thickness: 1px; }
+  .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 4px; height: 19px; padding: 0 6px;
+    border-radius: 5px; background: var(--surface-2); color: var(--text-2);
+    font-size: 9.5px; white-space: nowrap; font-variant-numeric: tabular-nums;
+  }
+  .chip .icon-sm { width: 10px; height: 10px; }
+  .chip.accent { background: var(--accent-soft); color: var(--accent); }
+  .chip.warn { background: var(--amber-soft); color: var(--amber); }
+  .chip.blue { background: var(--blue-soft); color: var(--blue); }
+  .chip.rose { background: var(--rose-soft); color: var(--rose); }
+  .task-actions { display: flex; gap: 1px; opacity: 0; transition: opacity .12s ease; }
+  .task-row:hover .task-actions, .task-row.selected .task-actions { opacity: 1; }
+  .task-actions .icon-btn { width: 24px; height: 24px; }
+  .subtasks { margin: 1px 0 2px 27px; padding-left: 12px; border-left: 1px solid var(--line); }
+  .subtasks .task-row { padding-top: 6px; padding-bottom: 6px; }
+  .subtasks .task-title { font-size: 12.2px; }
+  .add-subtask {
+    display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+    color: var(--muted); font-size: 11px; cursor: pointer; border-radius: 7px;
+  }
+  .add-subtask:hover { background: var(--surface); color: var(--accent); }
+  .inspector {
+    min-width: 0; min-height: 0; display: flex; flex-direction: column;
+    padding: 22px 20px 16px; background: var(--sidebar); border-left: 1px solid var(--line);
+  }
+  .inspector-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 13px; }
+  .inspector-label { color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .11em; text-transform: uppercase; }
+  .inspector-scroll { flex: 1; min-height: 0; overflow: auto; padding-right: 2px; }
+  .inspector h2 { margin: 0 0 13px; font-size: 20px; line-height: 1.3; letter-spacing: -.02em; font-weight: 680; }
+  .meta-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 19px; }
+  .meta-pill {
+    display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+    color: var(--text-2); font-size: 10.5px;
+  }
+  .meta-pill .icon { width: 12px; height: 12px; color: var(--accent); }
+  .meta-pill.warn .icon { color: var(--amber); }
+  .meta-pill.rose .icon { color: var(--rose); }
+  .section-title { margin: 19px 0 8px; color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .11em; text-transform: uppercase; }
+  .note { color: var(--text-2); font-size: 12.2px; line-height: 1.7; }
+  .note strong { color: var(--text); font-weight: 600; }
+  .comment { display: flex; gap: 9px; padding: 10px 0; border-top: 1px solid var(--line); }
+  .avatar-sm {
+    width: 22px; height: 22px; border-radius: 50%; flex: none; display: grid; place-items: center;
+    background: var(--surface-3); color: var(--text-2); font-size: 8.5px; font-weight: 700;
+  }
+  .comment-meta { color: var(--muted); font-size: 9.5px; margin-bottom: 3px; }
+  .comment-meta b { color: var(--text-2); font-weight: 600; }
+  .comment-body { color: var(--text-2); font-size: 11.8px; line-height: 1.55; }
+  .attachment {
+    position: relative; height: 96px; margin-top: 8px; overflow: hidden;
+    border: 1px solid var(--line); border-radius: 8px;
+    background: linear-gradient(135deg, var(--accent-soft), var(--surface-2));
+  }
+  .attachment svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .55; }
+  .attachment span {
+    position: absolute; left: 8px; bottom: 7px; padding: 3px 6px; border-radius: 4px;
+    background: color-mix(in srgb, var(--surface) 82%, transparent); color: var(--text-2); font-size: 9px;
+  }
+  .composer {
+    margin-top: 12px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--surface); box-shadow: var(--shadow-sm); padding: 9px 10px 8px;
+  }
+  .composer textarea {
+    width: 100%; min-height: 42px; resize: none; border: 0; outline: 0; background: transparent;
+    color: var(--text); font-size: 12px; line-height: 1.5;
+  }
+  .composer textarea::placeholder { color: var(--muted); }
+  .composer-toolbar { display: flex; align-items: center; gap: 3px; margin-top: 2px; }
+  .composer-toolbar .icon-btn { width: 25px; height: 25px; }
+  .send {
+    margin-left: auto; height: 25px; padding: 0 10px; border: 0; border-radius: 6px;
+    background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; cursor: pointer;
+  }
+  body.dark .send { color: #10231d; }
+  .settings-window { grid-template-columns: 216px minmax(0, 1fr); width: min(1040px, 100%); height: min(700px, calc(100vh - 128px)); }
+  .settings-sidebar { display: flex; flex-direction: column; padding: 16px 12px 13px; background: var(--sidebar); border-right: 1px solid var(--line); }
+  .settings-title { padding: 0 8px 15px; font-size: 13px; font-weight: 650; letter-spacing: -.01em; }
+  .settings-nav { display: flex; flex-direction: column; gap: 2px; }
+  .settings-nav button {
+    display: flex; align-items: center; gap: 9px; height: 31px; padding: 0 9px;
+    border: 0; border-radius: 7px; background: transparent; color: var(--text-2);
+    font-size: 12px; text-align: left; cursor: pointer;
+  }
+  .settings-nav button:hover { background: var(--accent-softer); }
+  .settings-nav button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(32,31,27,.05); }
+  .settings-nav .icon { width: 15px; height: 15px; color: var(--muted); }
+  .settings-nav button.active .icon { color: var(--accent); }
+  .settings-version { margin-top: auto; padding: 10px 8px 2px; border-top: 1px solid var(--line); color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+  .settings-pane { min-width: 0; overflow: auto; padding: 30px 36px 40px; background: var(--window); }
+  .settings-header h2 { margin: 0 0 5px; font-size: 22px; letter-spacing: -.025em; font-weight: 680; }
+  .settings-header p { margin: 0 0 24px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+  .settings-panel[hidden] { display: none; }
+  .group { margin-bottom: 28px; }
+  .group-title { margin-bottom: 2px; color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .11em; text-transform: uppercase; }
+  .setting-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 13px 0; border-bottom: 1px solid var(--line); }
+  .setting-row:last-child { border-bottom: 0; }
+  .setting-label { font-size: 12.5px; font-weight: 550; }
+  .setting-desc { margin-top: 3px; color: var(--muted); font-size: 10.5px; line-height: 1.45; }
+  .segmented { display: inline-flex; gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+  .segmented button {
+    height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent;
+    color: var(--text-2); font-size: 10.5px; cursor: pointer; white-space: nowrap;
+  }
+  .segmented button.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(32,31,27,.06); }
+  select {
+    height: 28px; padding: 0 28px 0 9px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--surface); color: var(--text-2); font-size: 10.5px; outline: none; cursor: pointer;
+    appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%238e8a80' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 8px center;
+  }
+  .switch { width: 38px; height: 22px; padding: 2px; border: 0; border-radius: 999px; background: var(--surface-3); cursor: pointer; }
+  .switch i { display: block; width: 18px; height: 18px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .16s ease; }
+  .switch.on { background: var(--accent); }
+  .switch.on i { transform: translateX(16px); }
+  .swatches { display: flex; gap: 8px; }
+  .swatch { width: 22px; height: 22px; border: 0; border-radius: 50%; cursor: pointer; padding: 0; }
+  .swatch.jade { background: #2f6f5e; }
+  .swatch.indigo { background: #4d5f9c; }
+  .swatch.amber { background: #b07923; }
+  .swatch.rose { background: #a34f68; }
+  .swatch.active { box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--text-2); }
+  .btn {
+    height: 28px; padding: 0 10px; border: 1px solid var(--line); border-radius: 7px;
+    background: var(--surface); color: var(--text-2); font-size: 10.5px; cursor: pointer;
+  }
+  .btn:hover { border-color: var(--line-2); color: var(--text); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  body.dark .btn.primary { color: #10231d; }
+  .btn.danger { color: var(--danger); border-color: var(--danger-soft); background: var(--danger-soft); }
+  .shortcut-row { display: flex; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 11.5px; }
+  .shortcut-row:last-child { border-bottom: 0; }
+  .shortcut-row span { color: var(--text-2); }
+  .shortcut-row .keys { display: flex; gap: 4px; }
+  .shortcut-row .kbd { height: 20px; font-size: 9.5px; padding: 0 6px; color: var(--text-2); }
+  .about-card { padding: 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); margin-bottom: 18px; }
+  .about-mark { width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; background: linear-gradient(145deg, var(--accent), var(--accent-2)); color: #fff; font-size: 19px; font-weight: 750; margin-bottom: 12px; }
+  body.dark .about-mark { color: #10231d; }
+  .about-card h3 { margin: 0 0 4px; font-size: 16px; letter-spacing: -.02em; }
+  .about-card p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+  .about-meta { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 14px; }
+  .about-meta span { padding: 3px 7px; border-radius: 5px; background: var(--surface-2); color: var(--text-2); font-size: 9.5px; }
+  .muted { color: var(--muted); }
+  .danger-text { color: var(--danger); }
+  @media (max-width: 1100px) {
+    .app { grid-template-columns: 218px minmax(0,1fr) 320px; }
+    .workspace { padding-left: 22px; padding-right: 22px; }
+  }
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 210px minmax(0,1fr); }
+    .inspector { display: none; }
+    .preview-brand span { display: none; }
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-today" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M12 14h4"/></symbol>
+  <symbol id="i-upcoming" viewBox="0 0 24 24"><path d="M8 2v4M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-gear" viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-comment" viewBox="0 0 24 24"><path d="M21 15a4 4 0 0 1-4 4H8l-5 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m20 6-11 11-5-5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 24 24"><path d="M4 22V4c3-2 6 2 9 0s6 2 7 3v8c-1-1-4-3-7-1s-6-2-9 0"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 0 18h1.5a2.5 2.5 0 0 0 0-5H13a2 2 0 0 1 0-4h2a6 6 0 0 0 0-12z"/><circle cx="7.5" cy="10.5" r=".7"/><circle cx="9.5" cy="6.5" r=".7"/><circle cx="14.5" cy="6.8" r=".7"/><circle cx="17" cy="10.5" r=".7"/></symbol>
+  <symbol id="i-bell-settings" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"/><path d="M10 21h4"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v6c0 1.66 3.58 3 8 3s8-1.34 8-3V5"/><path d="M4 11v6c0 1.66 3.58 3 8 3s8-1.34 8-3v-6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10v6M12 7h.01"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></symbol>
+</svg>
+
+<header class="preview-bar">
+  <div class="preview-brand"><span class="preview-dot"></span><span>Mallowen · Design Preview</span></div>
+  <div class="preview-controls">
+    <div class="segmented" id="screen-switch">
+      <button class="active" data-screen="app">主界面</button>
+      <button data-screen="settings">设置</button>
+    </div>
+    <button class="preview-theme" id="theme-toggle"><svg class="icon" style="width:13px;height:13px"><use href="#i-moon"/></svg><span>深色</span></button>
+  </div>
+</header>
+
+<main class="stage">
+  <section class="screen" id="screen-app">
+    <div class="window app">
+      <aside class="sidebar">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <div class="brand">
+          <div class="mark">M</div>
+          <div><div class="brand-name">Mallowen</div><div class="brand-sub">Local-first</div></div>
+        </div>
+        <div class="search"><svg class="icon"><use href="#i-search"/></svg><span>搜索任务、项目、评论</span></div>
+        <nav class="nav">
+          <div class="nav-item active"><svg class="icon"><use href="#i-today"/></svg><span>今天</span><span class="count">8</span></div>
+          <div class="nav-item"><svg class="icon"><use href="#i-upcoming"/></svg><span>即将到来</span><span class="count">3</span></div>
+          <div class="nav-item"><svg class="icon"><use href="#i-inbox"/></svg><span>收件箱</span><span class="count">12</span></div>
+        </nav>
+        <div class="section-label"><span>项目</span><button aria-label="新建项目"><svg class="icon" style="width:12px;height:12px"><use href="#i-plus"/></svg></button></div>
+        <div class="project active"><span class="dot jade"></span><span>产品发布</span><span class="count">6</span></div>
+        <div class="project"><span class="dot amber"></span><span>个人</span><span class="count">4</span></div>
+        <div class="project"><span class="dot blue"></span><span>阅读清单</span><span class="count">9</span></div>
+        <div class="project"><span class="dot rose"></span><span>团队例会</span><span class="count">2</span></div>
+        <div class="project"><span class="dot gray"></span><span>归档</span></div>
+        <div class="sidebar-footer">
+          <div class="sync"><span class="pulse"></span><span>已同步 · 刚刚</span></div>
+          <button class="footer-row" data-screen="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span><span class="kbd">⌘,</span></button>
+          <div class="footer-row"><div class="avatar">LY</div><span>林言</span><span class="kbd" style="margin-left:auto">⌘K</span></div>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="workspace-header">
+          <div>
+            <div class="eyebrow">2026年12月3日 · 周三</div>
+            <h1>今天</h1>
+            <div class="sub">把注意力留给真正重要的事</div>
+          </div>
+          <div class="header-actions">
+            <button class="icon-btn" aria-label="筛选"><svg class="icon"><use href="#i-flag"/></svg></button>
+            <button class="icon-btn" aria-label="排序"><svg class="icon"><use href="#i-upcoming"/></svg></button>
+            <button class="icon-btn" aria-label="更多"><svg class="icon"><use href="#i-more"/></svg></button>
+          </div>
+        </header>
+        <div class="summary">
+          <span class="pill"><span class="pulse" style="width:5px;height:5px;box-shadow:none"></span>8 项未完成</span>
+          <span class="pill warn">2 项逾期</span>
+          <div class="progress"><i></i></div>
+          <span class="muted" style="font-size:10px">62%</span>
+        </div>
+        <div class="quick-add">
+          <span class="plus"><svg class="icon" style="width:12px;height:12px"><use href="#i-plus"/></svg></span>
+          <input placeholder="添加任务，按 Enter 保存" aria-label="添加任务">
+          <span class="kbd">Enter</span>
+        </div>
+
+        <div class="list">
+          <div class="group-head"><span>现在</span><span class="line"></span><span>3</span></div>
+          <div class="task-block">
+            <div class="task-row selected">
+              <button class="check" aria-label="完成任务"></button>
+              <div>
+                <div class="task-title">完成设置面板的信息架构</div>
+                <div class="task-meta">
+                  <span class="chip"><svg class="icon-sm"><use href="#i-clock"/></svg>今天 15:00</span>
+                  <span class="chip accent"><svg class="icon-sm"><use href="#i-bell"/></svg>提前 10 分钟</span>
+                  <span class="chip"><svg class="icon-sm"><use href="#i-comment"/></svg>3</span>
+                </div>
+              </div>
+              <div class="task-actions"><button class="icon-btn"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button></div>
+            </div>
+            <div class="subtasks">
+              <div class="task-row done">
+                <button class="check" aria-label="完成任务"><svg class="icon"><use href="#i-check"/></svg></button>
+                <div><div class="task-title">整理常规设置项</div></div>
+              </div>
+              <div class="task-row">
+                <button class="check" aria-label="完成任务"></button>
+                <div><div class="task-title">确定语言与日期格式</div></div>
+              </div>
+              <div class="add-subtask"><svg class="icon-sm"><use href="#i-plus"/></svg><span>添加子任务</span></div>
+            </div>
+          </div>
+          <div class="task-block">
+            <div class="task-row">
+              <button class="check" aria-label="完成任务"></button>
+              <div>
+                <div class="task-title">把提醒的默认提前量写进设置</div>
+                <div class="task-meta">
+                  <span class="chip warn"><svg class="icon-sm"><use href="#i-clock"/></svg>已逾期 1 天</span>
+                  <span class="chip blue">产品发布</span>
+                </div>
+              </div>
+              <div class="task-actions"><button class="icon-btn"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button></div>
+            </div>
+          </div>
+          <div class="task-block">
+            <div class="task-row">
+              <button class="check" aria-label="完成任务"></button>
+              <div>
+                <div class="task-title">确认深色模式的对比度</div>
+                <div class="task-meta">
+                  <span class="chip"><svg class="icon-sm"><use href="#i-comment"/></svg>1</span>
+                  <span class="chip rose"><svg class="icon-sm"><use href="#i-flag"/></svg>高优先级</span>
+                </div>
+              </div>
+              <div class="task-actions"><button class="icon-btn"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button></div>
+            </div>
+          </div>
+
+          <div class="group-head" style="margin-top:7px"><span>稍后</span><span class="line"></span><span>2</span></div>
+          <div class="task-block">
+            <div class="task-row">
+              <button class="check" aria-label="完成任务"></button>
+              <div>
+                <div class="task-title">写一篇关于 local-first 的设计说明</div>
+                <div class="task-meta"><span class="chip blue">阅读清单</span><span class="chip">周五</span></div>
+              </div>
+              <div class="task-actions"><button class="icon-btn"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button></div>
+            </div>
+          </div>
+          <div class="task-block">
+            <div class="task-row">
+              <button class="check" aria-label="完成任务"></button>
+              <div><div class="task-title">整理下周的团队例会材料</div></div>
+              <div class="task-actions"><button class="icon-btn"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button></div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <aside class="inspector">
+        <div class="inspector-head"><span class="inspector-label">任务详情</span><button class="icon-btn" aria-label="关闭"><svg class="icon" style="width:13px;height:13px"><use href="#i-close"/></svg></button></div>
+        <div class="inspector-scroll">
+          <h2>完成设置面板的信息架构</h2>
+          <div class="meta-grid">
+            <span class="meta-pill"><svg class="icon"><use href="#i-calendar"/></svg>今天 15:00</span>
+            <span class="meta-pill"><svg class="icon"><use href="#i-bell"/></svg>提前 10 分钟</span>
+            <span class="meta-pill warn"><svg class="icon"><use href="#i-flag"/></svg>中优先级</span>
+          </div>
+          <div class="section-title">备注</div>
+          <div class="note">设置面板需要在不打断当前任务的情况下打开。优先把<strong>语言、主题、提醒</strong>放在第一屏，其余项按使用频率排列。</div>
+          <div class="section-title">子任务 <span class="muted" style="font-weight:400">2 / 3</span></div>
+          <div class="task-row" style="padding-left:0;padding-right:0">
+            <button class="check" aria-label="完成任务"></button>
+            <div><div class="task-title">整理常规设置项</div></div>
+          </div>
+          <div class="task-row" style="padding-left:0;padding-right:0">
+            <button class="check" aria-label="完成任务"></button>
+            <div><div class="task-title">确定语言与日期格式</div></div>
+          </div>
+          <div class="section-title">评论 <span class="muted" style="font-weight:400">3</span></div>
+          <div class="comment">
+            <div class="avatar-sm">LY</div>
+            <div><div class="comment-meta"><b>林言</b> · 14:20</div><div class="comment-body">参考了 Arc 和 Things 的设置结构，左侧分类、右侧单页滚动，应该会比弹窗更稳。</div></div>
+          </div>
+          <div class="comment">
+            <div class="avatar-sm">M</div>
+            <div>
+              <div class="comment-meta"><b>Mallowen</b> · 14:26</div>
+              <div class="comment-body">深色模式的强调色已经压到低饱和，看看这版是否更耐看。</div>
+              <div class="attachment">
+                <svg viewBox="0 0 220 100" preserveAspectRatio="none"><path d="M0 78 C30 72 38 40 66 44 S104 70 126 52 S164 20 190 30 S210 42 220 38 V100 H0Z" fill="var(--accent-soft)"/><path d="M0 86 C34 80 44 54 70 58 S108 80 130 66 S168 40 194 48 S214 58 220 54" fill="none" stroke="var(--accent)" stroke-width="1.4" opacity=".55"/></svg>
+                <span>contrast-check.png</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="composer">
+          <textarea placeholder="写评论…" aria-label="写评论"></textarea>
+          <div class="composer-toolbar">
+            <button class="icon-btn" aria-label="添加图片"><svg class="icon"><use href="#i-image"/></svg></button>
+            <button class="icon-btn" aria-label="添加提醒"><svg class="icon"><use href="#i-bell"/></svg></button>
+            <button class="send">发送</button>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <section class="screen" id="screen-settings" hidden>
+    <div class="window settings-window">
+      <aside class="settings-sidebar">
+        <div class="traffic"><i></i><i></i><i></i></div>
+        <div class="settings-title">设置</div>
+        <nav class="settings-nav">
+          <button class="active" data-settings-section="general"><svg class="icon"><use href="#i-gear"/></svg>通用</button>
+          <button data-settings-section="appearance"><svg class="icon"><use href="#i-palette"/></svg>外观</button>
+          <button data-settings-section="notifications"><svg class="icon"><use href="#i-bell-settings"/></svg>通知</button>
+          <button data-settings-section="behavior"><svg class="icon"><use href="#i-check"/></svg>行为</button>
+          <button data-settings-section="shortcuts"><svg class="icon"><use href="#i-keyboard"/></svg>快捷键</button>
+          <button data-settings-section="data"><svg class="icon"><use href="#i-database"/></svg>数据</button>
+          <button data-settings-section="about"><svg class="icon"><use href="#i-info"/></svg>关于</button>
+        </nav>
+        <div class="settings-version">Mallowen 0.1.0<br>Local-first · macOS</div>
+      </aside>
+      <div class="settings-pane">
+        <div class="settings-panel" data-panel="general">
+          <div class="settings-header"><h2>通用</h2><p>语言、启动方式与日期格式。</p></div>
+          <div class="group">
+            <div class="group-title">语言与地区</div>
+            <div class="setting-row">
+              <div><div class="setting-label">语言</div><div class="setting-desc">界面语言，默认中文。</div></div>
+              <div class="segmented"><button class="active">中文</button><button>English</button><button>跟随系统</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">一周开始于</div><div class="setting-desc">影响日期选择器和今天视图。</div></div>
+              <div class="segmented"><button class="active">周一</button><button>周日</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">日期格式</div></div>
+              <select><option>2026年12月3日</option><option>2026-12-03</option><option>Dec 3, 2026</option></select>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">时间格式</div></div>
+              <div class="segmented"><button class="active">24 小时</button><button>12 小时</button></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">启动</div>
+            <div class="setting-row">
+              <div><div class="setting-label">打开时显示</div><div class="setting-desc">应用启动后的第一个视图。</div></div>
+              <select><option>今天</option><option>收件箱</option><option>上次打开的项目</option></select>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">默认项目</div><div class="setting-desc">快速添加但没有指定项目时使用。</div></div>
+              <select><option>收件箱</option><option>产品发布</option><option>个人</option></select>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">显示未完成数量</div><div class="setting-desc">在侧边栏项目旁显示计数。</div></div>
+              <button class="switch on" aria-label="显示未完成数量"><i></i></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="appearance" hidden>
+          <div class="settings-header"><h2>外观</h2><p>让界面安静下来，但保持清晰的层级。</p></div>
+          <div class="group">
+            <div class="group-title">主题</div>
+            <div class="setting-row">
+              <div><div class="setting-label">外观</div><div class="setting-desc">跟随系统，或固定亮色 / 暗色。</div></div>
+              <div class="segmented"><button class="active">跟随系统</button><button>浅色</button><button>深色</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">强调色</div><div class="setting-desc">按钮、选中状态和进度。</div></div>
+              <div class="swatches"><button class="swatch jade active" aria-label="玉石绿"></button><button class="swatch indigo" aria-label="靛蓝"></button><button class="swatch amber" aria-label="琥珀"></button><button class="swatch rose" aria-label="玫瑰"></button></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">密度</div>
+            <div class="setting-row">
+              <div><div class="setting-label">列表密度</div><div class="setting-desc">紧凑模式会减少行高和留白。</div></div>
+              <div class="segmented"><button class="active">舒适</button><button>紧凑</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">显示项目颜色</div><div class="setting-desc">用颜色点区分项目。</div></div>
+              <button class="switch on" aria-label="显示项目颜色"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">减少动效</div><div class="setting-desc">关闭列表和面板的过渡动画。</div></div>
+              <button class="switch" aria-label="减少动效"><i></i></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="notifications" hidden>
+          <div class="settings-header"><h2>通知</h2><p>提醒通过 macOS 本地通知发送，应用关闭后仍会触发。</p></div>
+          <div class="group">
+            <div class="group-title">提醒</div>
+            <div class="setting-row">
+              <div><div class="setting-label">启用提醒</div><div class="setting-desc">允许 Mallowen 发送系统通知。</div></div>
+              <button class="switch on" aria-label="启用提醒"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">默认提前量</div><div class="setting-desc">新建带时间的任务时使用。</div></div>
+              <select><option>提前 10 分钟</option><option>准时</option><option>提前 1 小时</option><option>提前 1 天</option></select>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">声音</div><div class="setting-desc">提醒时播放系统提示音。</div></div>
+              <button class="switch on" aria-label="提醒声音"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">免打扰时段</div><div class="setting-desc">这段时间内不发送通知。</div></div>
+              <div style="display:flex;align-items:center;gap:6px"><select><option>22:00</option><option>23:00</option></select><span class="muted">至</span><select><option>08:00</option><option>09:00</option></select></div>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">邮件提醒</div>
+            <div class="setting-row">
+              <div><div class="setting-label">邮件通道 <span class="muted" style="font-weight:400">即将推出</span></div><div class="setting-desc">通过自托管的 mallowend 发送摘要与到点提醒。</div></div>
+              <button class="btn" disabled>配置</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="behavior" hidden>
+          <div class="settings-header"><h2>行为</h2><p>完成任务、删除和归档的默认动作。</p></div>
+          <div class="group">
+            <div class="group-title">任务</div>
+            <div class="setting-row">
+              <div><div class="setting-label">完成任务后</div><div class="setting-desc">完成后任务留在列表还是移入已完成。</div></div>
+              <div class="segmented"><button class="active">移到已完成</button><button>留在列表</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">删除前确认</div><div class="setting-desc">避免误删，尤其是包含子任务的项目。</div></div>
+              <button class="switch on" aria-label="删除前确认"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">自动归档已完成</div></div>
+              <select><option>30 天后</option><option>7 天后</option><option>从不</option></select>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">显示</div>
+            <div class="setting-row">
+              <div><div class="setting-label">显示已完成任务</div><div class="setting-desc">在项目列表中显示已完成项。</div></div>
+              <button class="switch" aria-label="显示已完成任务"><i></i></button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">默认优先级</div></div>
+              <select><option>无</option><option>低</option><option>中</option><option>高</option></select>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="shortcuts" hidden>
+          <div class="settings-header"><h2>快捷键</h2><p>减少鼠标移动，保持在不离开键盘的情况下完成任务。</p></div>
+          <div class="group">
+            <div class="group-title">全局</div>
+            <div class="shortcut-row"><span>快速添加任务</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">N</span></div></div>
+            <div class="shortcut-row"><span>搜索</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">K</span></div></div>
+            <div class="shortcut-row"><span>打开设置</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">,</span></div></div>
+            <div class="shortcut-row"><span>切换侧边栏</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">B</span></div></div>
+          </div>
+          <div class="group">
+            <div class="group-title">任务</div>
+            <div class="shortcut-row"><span>完成当前任务</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">Enter</span></div></div>
+            <div class="shortcut-row"><span>设置截止日期</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">D</span></div></div>
+            <div class="shortcut-row"><span>设置提醒</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">R</span></div></div>
+            <div class="shortcut-row"><span>删除任务</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">⌫</span></div></div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="data" hidden>
+          <div class="settings-header"><h2>数据</h2><p>所有数据都在本机，导出和备份由你控制。</p></div>
+          <div class="group">
+            <div class="group-title">存储</div>
+            <div class="setting-row">
+              <div><div class="setting-label">数据库位置</div><div class="setting-desc">~/Library/Application Support/Mallowen/</div></div>
+              <button class="btn">在 Finder 中显示</button>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">本地附件</div><div class="setting-desc">图片按内容哈希存储，不重复占用空间。</div></div>
+              <button class="btn">打开附件目录</button>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">导出与备份</div>
+            <div class="setting-row">
+              <div><div class="setting-label">导出全部数据</div><div class="setting-desc">JSON 或 Markdown，包含项目、任务、评论。</div></div>
+              <div style="display:flex;gap:6px"><button class="btn">JSON</button><button class="btn">Markdown</button></div>
+            </div>
+            <div class="setting-row">
+              <div><div class="setting-label">备份</div><div class="setting-desc">手动创建一个可恢复的本地快照。</div></div>
+              <button class="btn primary">立即备份</button>
+            </div>
+          </div>
+          <div class="group">
+            <div class="group-title">危险区域</div>
+            <div class="setting-row">
+              <div><div class="setting-label danger-text">重置所有数据</div><div class="setting-desc">删除项目、任务、评论和附件，无法撤销。</div></div>
+              <button class="btn danger">重置…</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-panel" data-panel="about" hidden>
+          <div class="settings-header"><h2>关于</h2><p>一个本地优先、原生渲染的 macOS Todo 应用。</p></div>
+          <div class="about-card">
+            <div class="about-mark">M</div>
+            <h3>Mallowen</h3>
+            <p>用 Go 编写，由 mygo 在 GPU 上绘制原生界面，onevra 提供桌面组件。没有 WebView，没有默认联网。</p>
+            <div class="about-meta"><span>版本 0.1.0</span><span>macOS 13+</span><span>MIT</span></div>
+          </div>
+          <div class="group">
+            <div class="setting-row"><div><div class="setting-label">检查更新</div><div class="setting-desc">当前版本尚未接入自动更新。</div></div><button class="btn">检查</button></div>
+            <div class="setting-row"><div><div class="setting-label">开源许可</div><div class="setting-desc">mygo · onevra · Lucide</div></div><button class="btn">查看</button></div>
+            <div class="setting-row"><div><div class="setting-label">反馈问题</div><div class="setting-desc">在 GitHub 上提交 Issue。</div></div><button class="btn">打开 GitHub</button></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  const body = document.body;
+  const screens = document.querySelectorAll('.screen');
+  const screenButtons = document.querySelectorAll('[data-screen]');
+  function showScreen(name) {
+    screens.forEach(s => s.hidden = s.id !== 'screen-' + name);
+    document.querySelectorAll('#screen-switch [data-screen]').forEach(b => b.classList.toggle('active', b.dataset.screen === name));
+  }
+  screenButtons.forEach(b => b.addEventListener('click', () => showScreen(b.dataset.screen)));
+
+  const params = new URLSearchParams(location.search);
+  if (params.get('theme') === 'dark') body.classList.add('dark');
+  if (params.get('screen') === 'settings' || location.hash === '#settings') showScreen('settings');
+
+  const themeToggle = document.getElementById('theme-toggle');
+  function syncThemeLabel() {
+    const dark = body.classList.contains('dark');
+    themeToggle.querySelector('span').textContent = dark ? '浅色' : '深色';
+    themeToggle.querySelector('use').setAttribute('href', dark ? '#i-sun' : '#i-moon');
+  }
+  themeToggle.addEventListener('click', () => {
+    body.classList.toggle('dark');
+    syncThemeLabel();
+  });
+  syncThemeLabel();
+
+  const settingsButtons = document.querySelectorAll('[data-settings-section]');
+  const panels = document.querySelectorAll('[data-panel]');
+  settingsButtons.forEach(b => b.addEventListener('click', () => {
+    settingsButtons.forEach(x => x.classList.toggle('active', x === b));
+    panels.forEach(p => p.hidden = p.dataset.panel !== b.dataset.settingsSection);
+  }));
+
+  document.querySelectorAll('.switch').forEach(sw => sw.addEventListener('click', () => sw.classList.toggle('on')));
+  document.querySelectorAll('.segmented').forEach(seg => {
+    if (seg.id === 'screen-switch') return;
+    seg.querySelectorAll('button').forEach(btn => btn.addEventListener('click', () => {
+      seg.querySelectorAll('button').forEach(x => x.classList.toggle('active', x === btn));
+    }));
+  });
+  document.querySelectorAll('.swatch').forEach(sw => sw.addEventListener('click', () => {
+    document.querySelectorAll('.swatch').forEach(x => x.classList.toggle('active', x === sw));
+  }));
+</script>
+</body>
+</html>
