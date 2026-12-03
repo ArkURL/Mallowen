@@ -9,6 +9,7 @@ import (
 	"github.com/arkurl/Mallowen/internal/domain"
 	"github.com/arkurl/Mallowen/internal/i18n"
 	"github.com/arkurl/Mallowen/internal/reminders"
+	"github.com/arkurl/Mallowen/internal/settings"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
 )
 
@@ -21,7 +22,10 @@ type App struct {
 	Todos     []domain.Todo
 	Comments  []domain.Comment
 	Reminders []domain.Reminder
+	AllTodos  []domain.Todo
 	Language  i18n.Lang
+	Settings  settings.Settings
+	View      ViewMode
 
 	SelectedProject string
 	SelectedTodo    string
@@ -30,7 +34,17 @@ type App struct {
 
 func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Service) (*App, error) {
 	lang, _ := store.GetMeta(ctx, "language")
-	a := &App{store: store, reminderSvc: reminderSvc, Language: i18n.Normalize(lang)}
+	rawSettings, _ := store.GetMeta(ctx, "settings")
+	s := settings.Load(rawSettings)
+	a := &App{store: store, reminderSvc: reminderSvc, Language: i18n.Normalize(lang), Settings: s}
+	switch s.StartView {
+	case "inbox":
+		a.View = ViewInbox
+	case "last":
+		a.View = ViewProject
+	default:
+		a.View = ViewToday
+	}
 	if err := a.EnsureInbox(ctx); err != nil {
 		return nil, err
 	}
@@ -83,16 +97,16 @@ func (a *App) Reload(ctx context.Context) error {
 		a.SelectedProject = ""
 	}
 
-	a.Todos = nil
+	if a.View == ViewInbox {
+		a.SelectedProject = a.inboxID()
+	}
+	a.AllTodos, err = a.store.ListAllTodos(ctx)
+	if err != nil {
+		return err
+	}
 	a.Comments = nil
 	a.Reminders = nil
-	if a.SelectedProject != "" {
-		todos, err := a.store.ListTodos(ctx, a.SelectedProject)
-		if err != nil {
-			return err
-		}
-		a.Todos = todos
-	}
+	a.applyView()
 	if a.SelectedTodo != "" {
 		comments, err := a.store.ListComments(ctx, a.SelectedTodo)
 		if err != nil {
@@ -113,13 +127,12 @@ func (a *App) syncReminders(ctx context.Context) {
 	if a.reminderSvc == nil {
 		return
 	}
-	all, err := a.store.ListAllTodos(ctx)
-	if err != nil {
-		a.Status = err.Error()
+	if !a.Settings.Notifications {
+		_ = a.reminderSvc.Sync(ctx, nil)
 		return
 	}
-	byID := make(map[string]domain.Todo, len(all))
-	for _, t := range all {
+	byID := make(map[string]domain.Todo, len(a.AllTodos))
+	for _, t := range a.AllTodos {
 		byID[t.ID] = t
 	}
 	now := time.Now()
@@ -194,6 +207,7 @@ func (a *App) OpenTodo(ctx context.Context, todoID string) error {
 	if err != nil {
 		return err
 	}
+	a.View = ViewProject
 	a.SelectedProject = t.ProjectID
 	a.SelectedTodo = t.ID
 	return a.Reload(ctx)
@@ -207,6 +221,7 @@ func (a *App) PendingNotification(ctx context.Context) (string, error) {
 }
 
 func (a *App) SelectProject(ctx context.Context, id string) error {
+	a.View = ViewProject
 	a.SelectedProject = id
 	a.SelectedTodo = ""
 	a.Status = ""
@@ -224,6 +239,7 @@ func (a *App) AddProject(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	a.View = ViewProject
 	a.SelectedProject = p.ID
 	a.SelectedTodo = ""
 	a.Status = "status.project_created"
@@ -237,6 +253,19 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	t, err := a.store.CreateTodo(ctx, a.SelectedProject, parentID, title)
 	if err != nil {
 		return "", err
+	}
+	now := time.Now()
+	var due int64
+	switch a.View {
+	case ViewToday:
+		due = endOfDay(now).UnixMicro()
+	case ViewUpcoming:
+		due = endOfDay(now).AddDate(0, 0, 1).Add(-15 * time.Hour).UnixMicro()
+	}
+	if due != 0 {
+		if err := a.store.UpdateTodo(ctx, t.ID, "due_at", due); err != nil {
+			return "", err
+		}
 	}
 	a.SelectedTodo = t.ID
 	a.Status = "status.todo_added"
@@ -312,8 +341,15 @@ func (a *App) DeleteComment(ctx context.Context, id string) error {
 	return a.Reload(ctx)
 }
 
-// Roots returns the todos at the top of the selected project.
+// Roots returns the rows at the top of the current view.
 func (a *App) Roots() []string {
+	if a.View.Flat() {
+		out := make([]string, 0, len(a.Todos))
+		for _, t := range a.Todos {
+			out = append(out, t.ID)
+		}
+		return out
+	}
 	known := make(map[string]bool, len(a.Todos))
 	for _, t := range a.Todos {
 		known[t.ID] = true
@@ -329,6 +365,9 @@ func (a *App) Roots() []string {
 
 // Children returns the todo's children in rank order.
 func (a *App) Children(id string) []string {
+	if a.View.Flat() {
+		return nil
+	}
 	out := make([]string, 0)
 	for _, t := range a.Todos {
 		if t.ParentID == id {
@@ -336,6 +375,16 @@ func (a *App) Children(id string) []string {
 		}
 	}
 	return out
+}
+
+// UpdateSettings stores the preferences and applies the ones the data layer
+// owns, such as whether reminders are scheduled.
+func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) error {
+	if err := a.store.SetMeta(ctx, "settings", s.JSON()); err != nil {
+		return err
+	}
+	a.Settings = s
+	return a.Reload(ctx)
 }
 
 func (a *App) Todo(id string) *domain.Todo {

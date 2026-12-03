@@ -1,0 +1,83 @@
+package settings
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// Settings are the app's preferences, stored locally in the meta table.
+type Settings struct {
+	Theme             string `json:"theme"`       // system, light, dark
+	Accent            string `json:"accent"`      // jade, indigo, amber, rose
+	Density           string `json:"density"`     // comfortable, compact
+	StartView         string `json:"start_view"`  // today, inbox, last
+	DateFormat        string `json:"date_format"` // long, iso, us
+	WeekStart         string `json:"week_start"`  // monday, sunday
+	TimeFormat        string `json:"time_format"` // 24, 12
+	Notifications     bool   `json:"notifications"`
+	ReminderLead      int    `json:"reminder_lead_minutes"`
+	Sound             bool   `json:"sound"`
+	ConfirmDelete     bool   `json:"confirm_delete"`
+	ShowCompleted     bool   `json:"show_completed"`
+	ShowCounts        bool   `json:"show_counts"`
+	ShowProjectColors bool   `json:"show_project_colors"`
+	CompleteBehavior  string `json:"complete_behavior"` // archive, keep
+	DefaultPriority   int    `json:"default_priority"`
+}
+
+func Default() Settings {
+	return Settings{
+		Theme:             "system",
+		Accent:            "jade",
+		Density:           "comfortable",
+		StartView:         "today",
+		DateFormat:        "long",
+		WeekStart:         "monday",
+		TimeFormat:        "24",
+		Notifications:     true,
+		ReminderLead:      10,
+		Sound:             true,
+		ConfirmDelete:     true,
+		ShowCompleted:     false,
+		ShowCounts:        true,
+		ShowProjectColors: true,
+		CompleteBehavior:  "archive",
+		DefaultPriority:   0,
+	}
+}
+
+// Load decodes raw, filling fields a previous version did not store.
+func Load(raw string) Settings {
+	s := Default()
+	if strings.TrimSpace(raw) == "" {
+		return s
+	}
+	_ = json.Unmarshal([]byte(raw), &s)
+	return s
+}
+
+func (s Settings) JSON() string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+// Dark reports whether the palette should be dark, with the desktop's
+// appearance when the setting follows it.
+func (s Settings) Dark(desktopDark bool) bool {
+	switch s.Theme {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		return desktopDark
+	}
+}
+
+// Lead is the default reminder lead as a duration in minutes.
+func (s Settings) Lead() int {
+	if s.ReminderLead < 0 {
+		return 0
+	}
+	return s.ReminderLead
+}

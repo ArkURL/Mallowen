@@ -39,7 +39,9 @@ desktop shell. Mallowen goes the other way:
 - Images in comments: file picker or clipboard paste, auto-scaled and content-addressed
 - Reminders through macOS local notifications, fired by the system even when the app is closed
 - Chinese and English UI, Chinese by default
-- Light and dark appearance through onevra
+- A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
+- Today / Upcoming / Inbox smart views
+- Light and dark appearance with warm paper surfaces and a jade accent
 - SQLite persistence with an append-only operation log
 
 ### Platforms

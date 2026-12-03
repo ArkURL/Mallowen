@@ -18,8 +18,9 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/richtext"
+	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 	"github.com/oneo-me/onevra/source/shells/sidebar"
-	"github.com/oneo-me/onevra/source/theme"
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/attachments"
@@ -27,27 +28,31 @@ import (
 	"github.com/arkurl/Mallowen/internal/reminders"
 	"github.com/arkurl/Mallowen/internal/reminders/localnotify"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
+	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
 
 type uiApp struct {
 	app         *app.App
 	attachments *attachments.Service
 	outline     ui.OutlineState[string]
+	list        ui.ListState
 	md          markdown.Options
 	win         *mygo.Window
 	closer      io.Closer
+	settingsWin *mygo.Window
 
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
 
-	newProject     string
-	newProjectOpen bool
-	newTodo        string
-	newChild       string
-	subtaskOpen    bool
-	confirmDelete  bool
-	menuOpen       bool
-	imageMenuOpen  bool
+	newProject      string
+	newProjectOpen  bool
+	newTodo         string
+	newChild        string
+	subtaskOpen     bool
+	confirmDelete   bool
+	menuOpen        bool
+	imageMenuOpen   bool
+	settingsSection string
 
 	draftTitle string
 	draftFor   string
@@ -58,6 +63,49 @@ type uiApp struct {
 
 	doc    *richtext.Document
 	docFor string
+}
+
+func (u *uiApp) palette(c *ui.Context) *ui.Theme {
+	dark := u.app.Settings.Dark(c.Theme().Dark)
+	return apptheme.For(dark, u.app.Settings.Accent, u.app.Settings.Density)
+}
+
+func (u *uiApp) applyTheme() {
+	switch u.app.Settings.Theme {
+	case "dark":
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	case "light":
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+func (u *uiApp) date(t time.Time) string {
+	t = t.Local()
+	datePart := t.Format("2006年1月2日")
+	if u.app.Language == i18n.EN {
+		datePart = t.Format("Jan 2, 2006")
+	}
+	switch u.app.Settings.DateFormat {
+	case "iso":
+		datePart = t.Format("2006-01-02")
+	case "us":
+		datePart = t.Format("Jan 2, 2006")
+	}
+	timePart := t.Format("15:04")
+	if u.app.Settings.TimeFormat == "12" {
+		timePart = t.Format("3:04 PM")
+	}
+	return datePart + " " + timePart
+}
+
+func (u *uiApp) dateOnly(t time.Time) string {
+	full := u.date(t)
+	if i := strings.LastIndex(full, " "); i >= 0 {
+		return full[:i]
+	}
+	return full
 }
 
 func (u *uiApp) t(key string) string { return i18n.T(u.app.Language, key) }
@@ -115,7 +163,11 @@ func (u *uiApp) syncDrafts() {
 		u.reminderAt = time.UnixMicro(r.FireAt)
 	} else {
 		u.reminderOn = false
-		u.reminderAt = u.due.Add(time.Hour)
+		lead := time.Duration(u.app.Settings.ReminderLead) * time.Minute
+		u.reminderAt = u.due.Add(-lead)
+		if u.reminderAt.Before(time.Now()) {
+			u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
+		}
 	}
 }
 
@@ -331,19 +383,115 @@ func (u *uiApp) switchLanguage() {
 	mygo.App.SetLocale(i18n.LocaleTag(lang))
 }
 
+func (u *uiApp) navItem(c *ui.Context, view app.ViewMode, icon func() *ui.SVG, label string, count int) {
+	active := u.app.View == view
+	if !u.app.Settings.ShowCounts {
+		count = 0
+	}
+	row := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(9).Radius(7)
+	if active {
+		row.Background(c.Theme().Surface)
+	}
+	row.Children(func() {
+		ic := components.Icon(c, icon).Size(15, 15)
+		if active {
+			ic.TextColor(c.Theme().Accent)
+		} else {
+			ic.TextColor(c.Theme().TextMuted)
+		}
+		if active {
+			ui.Text(c, label).FontSize(12.5).Bold()
+		} else {
+			ui.Text(c, label).FontSize(12.5)
+		}
+		ui.Spacer(c)
+		if count > 0 {
+			ui.Text(c, fmt.Sprint(count)).FontSize(10).TextColor(c.Theme().TextMuted)
+		}
+	})
+	row.OnClick(func() {
+		if err := u.app.OpenView(context.Background(), view); err != nil {
+			u.fail(err)
+		}
+		u.draftFor = ""
+	})
+}
+
+func projectDot(c *ui.Context, i int) ui.Element {
+	colors := []ui.Color{
+		c.Theme().Accent,
+		ui.Hex("#b07923"),
+		ui.Hex("#4d6f9c"),
+		ui.Hex("#a34f68"),
+		c.Theme().TextMuted,
+	}
+	return ui.Column(c).Width(7).Height(7).Radius(4).Background(colors[i%len(colors)])
+}
+
+func (u *uiApp) chip(c *ui.Context, icon func() *ui.SVG, text string, accent bool) ui.Element {
+	row := ui.Row(c).Height(20).Padding(0, 6).Gap(4).Radius(5).Background(c.Theme().Surface)
+	if accent {
+		row.Background(c.Theme().Accent.Alpha(0.12))
+	}
+	row.Children(func() {
+		if icon != nil {
+			ic := components.Icon(c, icon).Size(10, 10).TextColor(c.Theme().TextMuted)
+			if accent {
+				ic.TextColor(c.Theme().Accent)
+			}
+		}
+		ui.Text(c, text).FontSize(9.5).TextColor(c.Theme().TextMuted)
+	})
+	return row
+}
+
+func (u *uiApp) iconButton(c *ui.Context, icon func() *ui.SVG, label string) ui.Element {
+	e := ui.Button(c, "").Width(28).Height(28).Padding(0).Radius(7).Label(label)
+	e.Children(func() {
+		components.Icon(c, icon).Size(14, 14).TextColor(c.Theme().TextMuted)
+	})
+	return e
+}
+
 func (u *uiApp) left(c *ui.Context) {
-	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(6).Children(func() {
-		ui.Row(c).Children(func() {
-			ui.Text(c, "Mallowen").FontSize(20).Bold()
+	ui.Column(c).Fill().Padding(top, 12, 12, 12).Gap(4).Children(func() {
+		ui.Row(c).Gap(9).Padding(0, 6, 10, 6).Children(func() {
+			mark := ui.Column(c).Width(28).Height(28).Center().Radius(8).Background(c.Theme().Accent)
+			mark.Children(func() {
+				ui.Text(c, "M").FontSize(13).Bold().TextColor(c.Theme().AccentText)
+			})
+			ui.Column(c).Gap(1).Children(func() {
+				ui.Text(c, "Mallowen").FontSize(14).Bold()
+				ui.Text(c, "LOCAL-FIRST").FontSize(8.5).TextColor(c.Theme().TextMuted)
+			})
+		})
+		search := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 9).Gap(8).Radius(8).Background(c.Theme().Surface)
+		search.Children(func() {
+			components.Icon(c, lucide.Search).Size(13, 13).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.t("app.search")).FontSize(11.5).TextColor(c.Theme().TextMuted)
+		})
+		search.Padding(0, 9)
+		ui.Spacer(c)
+
+		ui.Column(c).Gap(2).Padding(8, 0, 0, 0).Children(func() {
+			u.navItem(c, app.ViewToday, lucide.CalendarDays, u.t("app.today"), u.app.Count(app.ViewToday))
+			u.navItem(c, app.ViewUpcoming, lucide.CalendarRange, u.t("app.upcoming"), u.app.Count(app.ViewUpcoming))
+			u.navItem(c, app.ViewInbox, lucide.Inbox, u.t("app.inbox"), u.app.Count(app.ViewInbox))
+		})
+
+		section := ui.Row(c).AlignSelf(ui.Stretch).Padding(16, 8, 4, 8)
+		section.Children(func() {
+			ui.Text(c, u.t("app.projects")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
 			ui.Spacer(c)
-			if ui.Button(c, "+").Width(26).Clicked() {
+			plus := ui.Button(c, "").Width(20).Height(20).Padding(0).Radius(5)
+			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().TextMuted) })
+			if plus.Clicked() {
 				u.newProjectOpen = !u.newProjectOpen
 			}
 		})
 		if u.newProjectOpen {
-			ui.Row(c).Gap(6).Children(func() {
+			ui.Row(c).Gap(6).Padding(0, 4, 6, 4).Children(func() {
 				in := ui.TextInput(c, &u.newProject).Height(28).Grow(1)
 				in.OnSubmit(u.addProject)
 				if ui.Button(c, u.t("app.add")).Clicked() {
@@ -351,48 +499,139 @@ func (u *uiApp) left(c *ui.Context) {
 				}
 			})
 		}
-		ui.Text(c, u.t("app.projects")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(4, 2, 0, 2)
-		for _, p := range u.app.Projects {
-			item := ui.Row(c).AlignSelf(ui.Stretch).Padding(6, 8).Radius(6)
-			if p.ID == u.app.SelectedProject {
-				item.Background(c.Theme().Accent.Alpha(0.12))
+		for i, p := range u.app.Projects {
+			if p.Name == "Inbox" || p.Name == "收件箱" {
+				continue
+			}
+			item := ui.Row(c).AlignSelf(ui.Stretch).Height(28).Padding(0, 8).Gap(9).Radius(7)
+			if p.ID == u.app.SelectedProject && u.app.View == app.ViewProject {
+				item.Background(c.Theme().Accent.Alpha(0.10))
 			}
 			item.Children(func() {
-				if p.ID == u.app.SelectedProject {
-					ui.Text(c, p.Name).Bold()
+				if u.app.Settings.ShowProjectColors {
+					projectDot(c, i)
+				}
+				if p.ID == u.app.SelectedProject && u.app.View == app.ViewProject {
+					ui.Text(c, p.Name).FontSize(12).Bold()
 				} else {
-					ui.Text(c, p.Name)
+					ui.Text(c, p.Name).FontSize(12)
+				}
+				ui.Spacer(c)
+				if n := u.app.ProjectCount(p.ID); u.app.Settings.ShowCounts && n > 0 {
+					ui.Text(c, fmt.Sprint(n)).FontSize(10).TextColor(c.Theme().TextMuted)
 				}
 			})
 			item.OnClick(func() {
-				if err := u.app.SelectProject(ctx, p.ID); err != nil {
+				if err := u.app.SelectProject(context.Background(), p.ID); err != nil {
 					u.fail(err)
 				}
 				u.draftFor = ""
 			})
 		}
+
 		ui.Spacer(c)
-		ui.Text(c, u.t("app.switch_language")).FontSize(12).TextColor(c.Theme().Accent).OnClick(u.switchLanguage)
+		sync := ui.Row(c).Padding(0, 8, 6, 8).Gap(7).Children(func() {
+			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().Accent)
+			ui.Text(c, u.t("app.synced")).FontSize(10).TextColor(c.Theme().TextMuted)
+		})
+		_ = sync
+		settings := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
+		settings.Children(func() {
+			components.Icon(c, lucide.Settings).Size(14, 14).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.t("app.settings")).FontSize(12)
+			ui.Spacer(c)
+			ui.Text(c, "⌘,").FontSize(9).TextColor(c.Theme().TextMuted)
+		})
+		settings.OnClick(u.openSettings)
+		me := ui.Row(c).Padding(0, 8, 7, 8).Gap(8).Children(func() {
+			avatar := ui.Column(c).Width(24).Height(24).Center().Radius(12).Background(c.Theme().SurfacePressed)
+			avatar.Children(func() { ui.Text(c, "M").FontSize(9).Bold().TextColor(c.Theme().TextMuted) })
+			ui.Text(c, u.t("app.me")).FontSize(12)
+		})
+		_ = me
 	})
+}
+
+func (u *uiApp) viewTitle() string {
+	switch u.app.View {
+	case app.ViewToday:
+		return u.t("app.today")
+	case app.ViewUpcoming:
+		return u.t("app.upcoming")
+	case app.ViewInbox:
+		return u.t("app.inbox")
+	default:
+		if p := u.app.Project(u.app.SelectedProject); p != nil {
+			return p.Name
+		}
+		return u.t("app.all_todos")
+	}
+}
+
+func (u *uiApp) viewSub() string {
+	switch u.app.View {
+	case app.ViewToday:
+		return u.t("app.today_sub")
+	case app.ViewUpcoming:
+		return u.t("app.upcoming_sub")
+	case app.ViewInbox:
+		return u.t("app.inbox_sub")
+	default:
+		return u.t("app.project_sub")
+	}
 }
 
 func (u *uiApp) content(c *ui.Context) {
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 20, 20, 20).Gap(8).Children(func() {
-		ui.Row(c).Children(func() {
-			name := u.t("app.all_todos")
-			if p := u.app.Project(u.app.SelectedProject); p != nil {
-				name = p.Name
-			}
-			ui.Text(c, name).FontSize(24).Bold()
+	ui.Column(c).Fill().Padding(top, 24, 24, 0).Gap(0).Children(func() {
+		header := ui.Row(c).AlignSelf(ui.Stretch).Gap(12)
+		header.Children(func() {
+			ui.Column(c).Gap(2).Children(func() {
+				ui.Text(c, u.dateOnly(time.Now())).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+				ui.Text(c, u.viewTitle()).FontSize(26).Bold()
+				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
+			})
 			ui.Spacer(c)
-			ui.Text(c, u.tf("app.open_count", u.openCount())).TextColor(c.Theme().TextMuted)
+			search := u.iconButton(c, lucide.Search, u.t("app.search"))
+			if search.Clicked() {
+				u.app.Status = ""
+			}
 		})
-		ui.Text(c, u.t("app.add_task_hint")).FontSize(11).TextColor(c.Theme().TextMuted)
-		in := ui.TextInput(c, &u.newTodo).Height(34).AlignSelf(ui.Stretch)
-		in.OnSubmit(u.addRootTodo)
+		ui.Spacer(c).Height(14)
+		summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
+		summary.Children(func() {
+			ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(c.Theme().Surface).Children(func() {
+				ui.Text(c, u.tf("app.open_count", u.openCount())).FontSize(10).TextColor(c.Theme().TextMuted)
+			})
+			if n := u.overdueCount(); n > 0 {
+				ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(ui.Hex("#a96f1c").Alpha(0.12)).Children(func() {
+					ui.Text(c, u.tf("app.overdue_count", n)).FontSize(10).TextColor(ui.Hex("#a96f1c"))
+				})
+			}
+		})
+		ui.Spacer(c).Height(15)
+		ui.Text(c, u.t("app.add_task_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
+		ui.Spacer(c).Height(5)
+		quick := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(0, 12).Gap(10).Radius(11).Border(1, c.Theme().Border).Background(c.Theme().Surface)
+		quick.Children(func() {
+			plus := ui.Column(c).Width(22).Height(22).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
+			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
+			in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1)
+			in.OnSubmit(u.addRootTodo)
+			ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
+		})
+		ui.Spacer(c).Height(14)
+
 		if len(u.app.Todos) == 0 {
 			ui.Text(c, u.t("app.no_tasks")).TextColor(c.Theme().TextMuted).Padding(12)
+			ui.Spacer(c)
+			return
+		}
+		if u.app.View.Flat() {
+			u.list.Key = func(i int) any { return u.app.Todos[i].ID }
+			ui.List(c, &u.list, len(u.app.Todos), func(i int) {
+				u.row(c, u.app.Todos[i].ID)
+			}).Grow(1)
 		} else {
 			ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
 				u.row(c, id)
@@ -408,34 +647,71 @@ func (u *uiApp) row(c *ui.Context, id string) {
 		return
 	}
 	done := t.Done()
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(4, 6).Radius(6).Gap(8)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9)
 	if id == u.app.SelectedTodo {
-		row.Background(c.Theme().Accent.Alpha(0.08))
+		row.Background(c.Theme().Accent.Alpha(0.10))
 	}
+	row.ContextMenu(func(m *ui.Menu) {
+		if m.Item(u.t("app.add_subtask")).Chosen() {
+			_ = u.app.SelectTodo(ctx, id)
+			u.subtaskOpen = true
+			u.draftFor = ""
+		}
+		if m.Item(u.t("app.delete_task")).Chosen() {
+			if u.app.Settings.ConfirmDelete {
+				u.confirmDelete = true
+				_ = u.app.SelectTodo(ctx, id)
+				u.draftFor = ""
+			} else {
+				_ = u.app.DeleteTodo(ctx, id)
+			}
+		}
+	})
 	row.Children(func() {
-		if ui.Checkbox(c, &done, "").Changed() {
-			if err := u.app.SetDone(ctx, id, done); err != nil {
+		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().Border)
+		if done {
+			box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
+			box.Children(func() {
+				components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().AccentText)
+			})
+		} else {
+			box.Background(ui.RGBA(0, 0, 0, 0))
+		}
+		if box.Clicked() {
+			if err := u.app.SetDone(ctx, id, !done); err != nil {
 				u.fail(err)
 			}
 			return
 		}
-		title := t.Title
-		if title == "" {
-			title = "—"
-		}
-		text := ui.Text(c, title).OnClick(func() {
-			if err := u.app.SelectTodo(ctx, id); err != nil {
-				u.fail(err)
+		ui.Column(c).Gap(4).Children(func() {
+			title := t.Title
+			if title == "" {
+				title = "—"
 			}
-			u.outline.Open.Add(id)
+			text := ui.Text(c, title).FontSize(12.8).OnClick(func() {
+				if err := u.app.SelectTodo(ctx, id); err != nil {
+					u.fail(err)
+				}
+				u.outline.Open.Add(id)
+			})
+			if done {
+				text.TextColor(c.Theme().TextMuted)
+			}
+			meta := ui.Row(c).Gap(4)
+			meta.Children(func() {
+				if t.DueAt > 0 {
+					u.chip(c, lucide.Clock, u.date(time.UnixMicro(t.DueAt)), false)
+				}
+				if r := u.app.ReminderFor(id); r != nil {
+					u.chip(c, lucide.Bell, u.date(time.UnixMicro(r.FireAt)), true)
+				}
+				if u.app.View.Flat() {
+					if p := u.app.Project(t.ProjectID); p != nil {
+						u.chip(c, lucide.Folder, p.Name, false)
+					}
+				}
+			})
 		})
-		if t.Done() {
-			text.TextColor(c.Theme().TextMuted)
-		}
-		if t.DueAt > 0 {
-			ui.Spacer(c)
-			ui.Text(c, i18n.Date(u.app.Language, time.UnixMicro(t.DueAt))).FontSize(11).TextColor(c.Theme().TextMuted)
-		}
 	})
 }
 
@@ -443,6 +719,17 @@ func (u *uiApp) openCount() int {
 	n := 0
 	for _, t := range u.app.Todos {
 		if t.Status == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+func (u *uiApp) overdueCount() int {
+	n := 0
+	now := time.Now()
+	for _, t := range u.app.Todos {
+		if t.Status == 0 && t.DueAt > 0 && time.UnixMicro(t.DueAt).Before(now) {
 			n++
 		}
 	}
@@ -488,7 +775,14 @@ func (u *uiApp) detail(c *ui.Context) {
 						}
 						if ui.Button(c, u.t("app.delete_task")).Clicked() {
 							u.menuOpen = false
-							u.confirmDelete = true
+							if u.app.Settings.ConfirmDelete {
+								u.confirmDelete = true
+							} else {
+								if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+									u.fail(err)
+								}
+								u.draftFor = ""
+							}
 						}
 					})
 				})
@@ -552,7 +846,7 @@ func (u *uiApp) detail(c *ui.Context) {
 					}
 				})
 				card.Children(func() {
-					ui.Text(c, i18n.Date(u.app.Language, time.UnixMicro(cm.CreatedAt))).FontSize(10).TextColor(c.Theme().TextMuted)
+					ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(10).TextColor(c.Theme().TextMuted)
 					markdown.View(c, cm.BodyMD, &u.md)
 				})
 			}
@@ -627,8 +921,9 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}}
+		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
 		u.md.LoadImage = u.loadImage
+		u.applyTheme()
 
 		shell := sidebar.NewShell(sidebar.ShellOptions{
 			Title:         "Mallowen",
@@ -637,7 +932,10 @@ func main() {
 			MinWidth:      900,
 			MinHeight:     600,
 			StateKey:      "main",
-			Theme:         theme.Onevra,
+			Theme:         u.palette,
+			LeftWidth:     236,
+			LeftMinWidth:  210,
+			LeftMaxWidth:  280,
 			Left:          u.left,
 			Content:       u.content,
 			Right:         u.detail,
