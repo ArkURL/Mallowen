@@ -890,9 +890,6 @@ func (u *uiApp) detail(c *ui.Context) {
 func main() {
 	envHome := os.Getenv("HOME")
 	realHome := platform.RealHome()
-	if realHome != "" && envHome != realHome {
-		_ = os.Setenv("HOME", realHome)
-	}
 
 	mygo.App.WhenReady(func() {
 		ctx := context.Background()
@@ -900,12 +897,18 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		base := filepath.Base(mygoDir)
 		dir := mygoDir
-		if realDir, derr := platform.UserDataDir(filepath.Base(mygoDir)); derr == nil {
+		if realDir, derr := platform.UserDataDir(base); derr == nil {
 			dir = realDir
+			mygo.App.SetPath(mygo.PathHome, realHome)
+			mygo.App.SetPath(mygo.PathAppData, filepath.Join(realHome, "Library", "Application Support"))
+			mygo.App.SetPath(mygo.PathUserData, realDir)
+			mygo.App.SetPath(mygo.PathCache, filepath.Join(realHome, "Library", "Caches", base))
+			mygo.App.SetPath(mygo.PathLogs, filepath.Join(realHome, "Library", "Logs", base))
 		}
 		if envHome != "" && realHome != "" && envHome != realHome {
-			oldDir := filepath.Join(envHome, "Library", "Application Support", filepath.Base(mygoDir))
+			oldDir := filepath.Join(envHome, "Library", "Application Support", base)
 			if merr := platform.Migrate(oldDir, dir); merr != nil {
 				log.Printf("data migration: %v", merr)
 				if _, statErr := os.Stat(filepath.Join(dir, "mallowen.db")); statErr != nil {
