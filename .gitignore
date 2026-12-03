@@ -1,0 +1,32 @@
+# build output
+/dist/
+/build/
+*.app
+*.dmg
+*.ipa
+*.apk
+*.aab
+
+# local data
+*.db
+*.db-wal
+*.db-shm
+/data/
+*.log
+
+# reference projects: read-only, never part of this repository
+/reference/
+
+# editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Go
+/vendor/
+# mygo dev build cache
+/.mygo/
+
+# locally built binaries
+/mallowen

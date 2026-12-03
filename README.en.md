@@ -1,0 +1,136 @@
+<div align="center">
+
+# Mallowen
+
+**A local-first, native macOS todo app.**
+
+Written in Go, drawn by [mygo](https://github.com/egoist/mygo), with desktop
+components from [onevra](https://github.com/oneo-me/onevra).
+
+[简体中文](README.md) | English
+
+[![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/)
+[![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple&logoColor=white)](#)
+[![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Built with mygo](https://img.shields.io/badge/built%20with-mygo-6C47FF)](https://github.com/egoist/mygo)
+[![UI](https://img.shields.io/badge/UI-onevra-111111)](https://github.com/oneo-me/onevra)
+[![Status](https://img.shields.io/badge/status-alpha-orange)](#)
+
+</div>
+
+> **Status: Alpha.** macOS first; Android is on the roadmap.
+
+## Why Mallowen
+
+Most todo apps keep your data on someone else's server, or wrap a web app in a
+desktop shell. Mallowen goes the other way:
+
+- **Local-first.** Every write lands in local SQLite first; the app works offline.
+- **Native UI.** mygo draws the interface on the GPU. No HTML, JavaScript, or WebView.
+- **Operation log.** Each write records a field-level op, ready for multi-device sync.
+- **Your data.** No telemetry, no account, no network by default.
+
+## Features
+
+- Sidebar with multiple projects
+- Nested todos at any depth, in a virtualized outline
+- Todo detail: title, completion, due date and time
+- Rich-text comments: bold, italic, lists, links, headings
+- Images in comments: file picker or clipboard paste, auto-scaled and content-addressed
+- Reminders through macOS local notifications, fired by the system even when the app is closed
+- Light and dark appearance through onevra
+- SQLite persistence with an append-only operation log
+
+### Platforms
+
+| Platform | Status |
+| --- | --- |
+| macOS | Alpha, usable |
+| Android | Planned |
+| Windows / Linux | Unverified |
+
+## Getting started
+
+### Requirements
+
+- macOS 13+
+- Go 1.27.3+ (the module toolchain downloads it on first use)
+- Notification permission for reminders
+
+### Run
+
+```sh
+git clone https://github.com/arkurl/Mallowen.git
+cd Mallowen
+go tool mygo dev
+```
+
+The first run downloads dependencies, builds the Swift native module, and
+launches the development app.
+
+### Test
+
+```sh
+go test ./...
+go vet ./...
+go tool mygo native check internal/reminders/localnotify
+```
+
+## Layout
+
+| Path | Role |
+| --- | --- |
+| `cmd/mallowen` | macOS app entry point and views |
+| `internal/domain` | Projects, todos, comments, reminders, IDs, ranks |
+| `internal/op` | Hybrid logical clock and operation values |
+| `internal/store/sqlite` | Schema, migrations, CRUD, append-only op log |
+| `internal/app` | Use cases and the only writer to the store |
+| `internal/attachments` | Image processing and content-addressed blob storage |
+| `internal/reminders` | Reminder sync, in-app fallback, native interface |
+| `internal/reminders/localnotify` | Swift / UserNotifications native module |
+| `docs/adr` | Architecture decision records |
+| `reference/OpenTodo` | Read-only reference, never committed or copied |
+
+## Data and privacy
+
+- Database: `~/Library/Application Support/Mallowen Dev/mallowen.db` (development build)
+- Images: `blobs/` beside it
+- The current version makes no network requests and has no telemetry
+- Cloud sync will be an optional, self-hosted service
+
+## Roadmap
+
+- [x] macOS projects and nested todos
+- [x] Rich-text comments and images
+- [x] Local reminders and system notifications
+- [ ] Search, quick add, undo
+- [ ] Self-hosted sync service
+- [ ] MCP and AI assistance
+- [ ] Android client
+
+## Architecture decisions
+
+- [ADR-001: Native UI with a platform kit](docs/adr/0001-native-ui-with-platform-kit.md)
+- [ADR-002: Local-first sync with an operation log](docs/adr/0002-local-first-sync.md)
+- [ADR-003: Comments as Markdown plus attachment URLs](docs/adr/0003-rich-text-comments.md)
+
+## Contributing
+
+Issues and pull requests are welcome. Before submitting:
+
+```sh
+gofmt -w .
+go test ./...
+go vet ./...
+```
+
+## License
+
+[MIT](LICENSE)
+
+## Acknowledgements
+
+- [mygo](https://github.com/egoist/mygo) — native GPU UI and app framework for Go
+- [onevra](https://github.com/oneo-me/onevra) — desktop component library built on mygo
+- [OpenTodo](https://github.com/OpenTodoApp/OpenTodo) — product and sync reference (AGPL-3.0; read-only, no code copied)
+- [Lucide](https://lucide.dev) — icons used by onevra

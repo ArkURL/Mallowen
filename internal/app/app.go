@@ -1,0 +1,340 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/arkurl/Mallowen/internal/domain"
+	"github.com/arkurl/Mallowen/internal/reminders"
+	"github.com/arkurl/Mallowen/internal/store/sqlite"
+)
+
+// App owns the data the window shows. It is the only writer to the store.
+type App struct {
+	store       *sqlite.Store
+	reminderSvc *reminders.Service
+
+	Projects  []domain.Project
+	Todos     []domain.Todo
+	Comments  []domain.Comment
+	Reminders []domain.Reminder
+
+	SelectedProject string
+	SelectedTodo    string
+	Status          string
+}
+
+func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Service) (*App, error) {
+	a := &App{store: store, reminderSvc: reminderSvc}
+	if err := a.EnsureInbox(ctx); err != nil {
+		return nil, err
+	}
+	if err := a.Reload(ctx); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// EnsureInbox makes sure the app always has a project to put todos in.
+func (a *App) EnsureInbox(ctx context.Context) error {
+	projects, err := a.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	if len(projects) > 0 {
+		return nil
+	}
+	_, err = a.store.CreateProject(ctx, "Inbox")
+	return err
+}
+
+func (a *App) Reload(ctx context.Context) error {
+	projects, err := a.store.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	a.Projects = projects
+	if len(projects) > 0 {
+		found := false
+		for _, p := range projects {
+			if p.ID == a.SelectedProject {
+				found = true
+				break
+			}
+		}
+		if !found {
+			a.SelectedProject = projects[0].ID
+		}
+	} else {
+		a.SelectedProject = ""
+	}
+
+	a.Todos = nil
+	a.Comments = nil
+	a.Reminders = nil
+	if a.SelectedProject != "" {
+		todos, err := a.store.ListTodos(ctx, a.SelectedProject)
+		if err != nil {
+			return err
+		}
+		a.Todos = todos
+	}
+	if a.SelectedTodo != "" {
+		comments, err := a.store.ListComments(ctx, a.SelectedTodo)
+		if err != nil {
+			return err
+		}
+		a.Comments = comments
+	}
+	reminders, err := a.store.ListReminders(ctx)
+	if err != nil {
+		return err
+	}
+	a.Reminders = reminders
+	a.syncReminders(ctx)
+	return nil
+}
+
+func (a *App) syncReminders(ctx context.Context) {
+	if a.reminderSvc == nil {
+		return
+	}
+	all, err := a.store.ListAllTodos(ctx)
+	if err != nil {
+		a.Status = err.Error()
+		return
+	}
+	byID := make(map[string]domain.Todo, len(all))
+	for _, t := range all {
+		byID[t.ID] = t
+	}
+	now := time.Now()
+	items := make([]reminders.Item, 0, len(a.Reminders))
+	for _, r := range a.Reminders {
+		if !r.Enabled || r.FireAt <= 0 {
+			continue
+		}
+		t, ok := byID[r.TodoID]
+		if !ok || t.Status != 0 {
+			continue
+		}
+		at := time.UnixMicro(r.FireAt)
+		if !at.After(now) {
+			continue
+		}
+		items = append(items, reminders.Item{
+			ID: r.ID, TodoID: r.TodoID, Title: "Mallowen", Body: t.Title, At: at,
+		})
+	}
+	if err := a.reminderSvc.Sync(ctx, items); err != nil {
+		a.Status = "Reminder: " + err.Error()
+	}
+}
+
+func (a *App) SetReminder(ctx context.Context, todoID string, at time.Time) error {
+	if a.reminderSvc != nil {
+		if err := a.reminderSvc.EnsureAuthorized(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := a.store.SetReminder(ctx, todoID, at.UnixMicro(), time.Local.String(), "local"); err != nil {
+		return err
+	}
+	a.Status = "Reminder set"
+	return a.Reload(ctx)
+}
+
+func (a *App) TestReminder(ctx context.Context, todoID string) error {
+	if a.reminderSvc == nil {
+		return errors.New("reminders are unavailable")
+	}
+	if err := a.reminderSvc.EnsureAuthorized(ctx); err != nil {
+		return err
+	}
+	t, err := a.store.GetTodo(ctx, todoID)
+	if err != nil {
+		return err
+	}
+	return a.reminderSvc.ScheduleOnce(ctx, "test-"+todoID, time.Now().Add(5*time.Second), "Mallowen", t.Title, todoID)
+}
+
+func (a *App) ClearReminder(ctx context.Context, todoID string) error {
+	if err := a.store.DeleteReminderForTodo(ctx, todoID); err != nil {
+		return err
+	}
+	a.Status = "Reminder cleared"
+	return a.Reload(ctx)
+}
+
+func (a *App) ReminderFor(todoID string) *domain.Reminder {
+	for i := range a.Reminders {
+		if a.Reminders[i].TodoID == todoID {
+			return &a.Reminders[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) OpenTodo(ctx context.Context, todoID string) error {
+	t, err := a.store.GetTodo(ctx, todoID)
+	if err != nil {
+		return err
+	}
+	a.SelectedProject = t.ProjectID
+	a.SelectedTodo = t.ID
+	return a.Reload(ctx)
+}
+
+func (a *App) PendingNotification(ctx context.Context) (string, error) {
+	if a.reminderSvc == nil {
+		return "", nil
+	}
+	return a.reminderSvc.Pending(ctx)
+}
+
+func (a *App) SelectProject(ctx context.Context, id string) error {
+	a.SelectedProject = id
+	a.SelectedTodo = ""
+	a.Status = ""
+	return a.Reload(ctx)
+}
+
+func (a *App) SelectTodo(ctx context.Context, id string) error {
+	a.SelectedTodo = id
+	a.Status = ""
+	return a.Reload(ctx)
+}
+
+func (a *App) AddProject(ctx context.Context, name string) error {
+	p, err := a.store.CreateProject(ctx, name)
+	if err != nil {
+		return err
+	}
+	a.SelectedProject = p.ID
+	a.SelectedTodo = ""
+	a.Status = "Project created"
+	return a.Reload(ctx)
+}
+
+func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, error) {
+	if a.SelectedProject == "" {
+		return "", errors.New("no project selected")
+	}
+	t, err := a.store.CreateTodo(ctx, a.SelectedProject, parentID, title)
+	if err != nil {
+		return "", err
+	}
+	a.SelectedTodo = t.ID
+	a.Status = "Todo added"
+	if err := a.Reload(ctx); err != nil {
+		return "", err
+	}
+	return t.ID, nil
+}
+
+func (a *App) SetTitle(ctx context.Context, id, title string) error {
+	if err := a.store.UpdateTodo(ctx, id, "title", title); err != nil {
+		return err
+	}
+	a.Status = "Title saved"
+	return a.Reload(ctx)
+}
+
+func (a *App) SetDone(ctx context.Context, id string, done bool) error {
+	status := 0
+	var completed int64
+	if done {
+		status = 1
+		completed = time.Now().UnixMicro()
+	}
+	if err := a.store.UpdateTodo(ctx, id, "status", status); err != nil {
+		return err
+	}
+	if err := a.store.UpdateTodo(ctx, id, "completed_at", completed); err != nil {
+		return err
+	}
+	return a.Reload(ctx)
+}
+
+func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {
+	var at int64
+	if !due.IsZero() {
+		at = due.UnixMicro()
+	}
+	if err := a.store.UpdateTodo(ctx, id, "due_at", at); err != nil {
+		return err
+	}
+	a.Status = "Due date saved"
+	return a.Reload(ctx)
+}
+
+func (a *App) DeleteTodo(ctx context.Context, id string) error {
+	if err := a.store.DeleteTodo(ctx, id); err != nil {
+		return err
+	}
+	if a.SelectedTodo == id {
+		a.SelectedTodo = ""
+	}
+	a.Status = "Todo deleted"
+	return a.Reload(ctx)
+}
+
+func (a *App) AddComment(ctx context.Context, todoID, body string) error {
+	if _, err := a.store.AddComment(ctx, todoID, body); err != nil {
+		return err
+	}
+	a.Status = "Comment added"
+	return a.Reload(ctx)
+}
+
+func (a *App) DeleteComment(ctx context.Context, id string) error {
+	if err := a.store.DeleteComment(ctx, id); err != nil {
+		return err
+	}
+	return a.Reload(ctx)
+}
+
+// Roots returns the todos at the top of the selected project.
+func (a *App) Roots() []string {
+	known := make(map[string]bool, len(a.Todos))
+	for _, t := range a.Todos {
+		known[t.ID] = true
+	}
+	out := make([]string, 0)
+	for _, t := range a.Todos {
+		if t.ParentID == "" || !known[t.ParentID] {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+// Children returns the todo's children in rank order.
+func (a *App) Children(id string) []string {
+	out := make([]string, 0)
+	for _, t := range a.Todos {
+		if t.ParentID == id {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+func (a *App) Todo(id string) *domain.Todo {
+	for i := range a.Todos {
+		if a.Todos[i].ID == id {
+			return &a.Todos[i]
+		}
+	}
+	return nil
+}
+
+func (a *App) Project(id string) *domain.Project {
+	for i := range a.Projects {
+		if a.Projects[i].ID == id {
+			return &a.Projects[i]
+		}
+	}
+	return nil
+}

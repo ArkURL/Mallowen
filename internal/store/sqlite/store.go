@@ -1,0 +1,515 @@
+package sqlite
+
+import (
+	"context"
+	"crypto/rand"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	mysqlite "github.com/egoist/mygo/plugins/sqlite"
+
+	"github.com/arkurl/Mallowen/internal/domain"
+	"github.com/arkurl/Mallowen/internal/op"
+)
+
+//go:embed schema.sql
+var schemaSQL string
+
+var ErrNotFound = errors.New("not found")
+
+type Store struct {
+	db     *mysqlite.DB
+	clock  *op.Clock
+	device string
+}
+
+func Open(ctx context.Context, path string) (*Store, error) {
+	db, err := mysqlite.Open(ctx, path, mysqlite.OpenOptions{})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Query(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	for _, stmt := range strings.Split(schemaSQL, ";") {
+		stmt = strings.TrimSpace(stmt)
+		if stmt == "" {
+			continue
+		}
+		if _, err := db.Execute(ctx, stmt); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("schema: %w", err)
+		}
+	}
+	s := &Store{db: db}
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := s.init(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// migrate adds columns to databases made by earlier versions.
+func (s *Store) migrate(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, "PRAGMA table_info(reminder)")
+	if err != nil {
+		return err
+	}
+	hasChannels := false
+	for _, r := range rows.Values {
+		if len(r) > 1 && asString(r[1]) == "channels" {
+			hasChannels = true
+			break
+		}
+	}
+	if !hasChannels {
+		if _, err := s.db.Execute(ctx, "ALTER TABLE reminder ADD COLUMN channels TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Store) init(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, "SELECT value FROM meta WHERE key = 'device_id'")
+	if err != nil {
+		return err
+	}
+	var device string
+	if len(rows.Values) == 1 && len(rows.Values[0]) == 1 {
+		device = asString(rows.Values[0][0])
+	}
+	if device == "" {
+		var b [8]byte
+		if _, err := rand.Read(b[:]); err != nil {
+			return err
+		}
+		device = hex.EncodeToString(b[:])
+		if _, err := s.db.Execute(ctx, "INSERT INTO meta(key, value) VALUES('device_id', ?)", device); err != nil {
+			return err
+		}
+	}
+	s.device, s.clock = device, op.NewClock(device)
+	return nil
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, name, color, rank, archived_at, created_at, updated_at, deleted_at
+		FROM project WHERE deleted_at = 0 ORDER BY rank`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Project, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Project{
+			ID: asString(r[0]), Name: asString(r[1]), Color: asString(r[2]), Rank: asString(r[3]),
+			ArchivedAt: asInt(r[4]), CreatedAt: asInt(r[5]), UpdatedAt: asInt(r[6]), DeletedAt: asInt(r[7]),
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) CreateProject(ctx context.Context, name string) (domain.Project, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return domain.Project{}, errors.New("project name is empty")
+	}
+	rows, err := s.db.Query(ctx, "SELECT COALESCE(MAX(rank), '') FROM project WHERE deleted_at = 0")
+	if err != nil {
+		return domain.Project{}, err
+	}
+	last := ""
+	if len(rows.Values) == 1 && len(rows.Values[0]) == 1 {
+		last = asString(rows.Values[0][0])
+	}
+	now := time.Now().UnixMicro()
+	p := domain.Project{
+		ID: domain.NewID(), Name: name, Rank: domain.RankAfter(last),
+		CreatedAt: now, UpdatedAt: now,
+	}
+	stmts := []mysqlite.Statement{{
+		SQL:  "INSERT INTO project(id, name, color, rank, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+		Args: []any{p.ID, p.Name, p.Color, p.Rank, p.CreatedAt, p.UpdatedAt},
+	}}
+	stmts = append(stmts, s.record("project", p.ID, "created", p)...)
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return domain.Project{}, err
+	}
+	return p, nil
+}
+
+func (s *Store) ListTodos(ctx context.Context, projectID string) ([]domain.Todo, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+		due_at, start_at, completed_at, archived_at, created_at, updated_at
+		FROM todo WHERE project_id = ? AND deleted_at = 0 ORDER BY rank`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	return scanTodos(rows), nil
+}
+
+func (s *Store) ListAllTodos(ctx context.Context) ([]domain.Todo, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+		due_at, start_at, completed_at, archived_at, created_at, updated_at
+		FROM todo WHERE deleted_at = 0 ORDER BY due_at, rank`)
+	if err != nil {
+		return nil, err
+	}
+	return scanTodos(rows), nil
+}
+
+func scanTodos(rows mysqlite.Rows) []domain.Todo {
+	out := make([]domain.Todo, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Todo{
+			ID: asString(r[0]), ProjectID: asString(r[1]), ParentID: asString(r[2]), Rank: asString(r[3]),
+			Title: asString(r[4]), NoteMD: asString(r[5]), Status: int(asInt(r[6])), Priority: int(asInt(r[7])),
+			DueAt: asInt(r[8]), StartAt: asInt(r[9]), CompletedAt: asInt(r[10]), ArchivedAt: asInt(r[11]),
+			CreatedAt: asInt(r[12]), UpdatedAt: asInt(r[13]),
+		})
+	}
+	return out
+}
+
+func (s *Store) CreateTodo(ctx context.Context, projectID, parentID, title string) (domain.Todo, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return domain.Todo{}, errors.New("todo title is empty")
+	}
+	if parentID != "" {
+		rows, err := s.db.Query(ctx, "SELECT project_id FROM todo WHERE id = ? AND deleted_at = 0", parentID)
+		if err != nil {
+			return domain.Todo{}, err
+		}
+		if len(rows.Values) == 0 {
+			return domain.Todo{}, ErrNotFound
+		}
+		projectID = asString(rows.Values[0][0])
+	}
+	last, err := s.lastSiblingRank(ctx, projectID, parentID)
+	if err != nil {
+		return domain.Todo{}, err
+	}
+	now := time.Now().UnixMicro()
+	t := domain.Todo{
+		ID: domain.NewID(), ProjectID: projectID, ParentID: parentID,
+		Rank: domain.RankAfter(last), Title: title, CreatedAt: now, UpdatedAt: now,
+	}
+	stmts := []mysqlite.Statement{{
+		SQL: `INSERT INTO todo(id, project_id, parent_id, rank, title, note_md, created_at, updated_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		Args: []any{t.ID, t.ProjectID, t.ParentID, t.Rank, t.Title, t.NoteMD, t.CreatedAt, t.UpdatedAt},
+	}}
+	stmts = append(stmts, s.record("todo", t.ID, "created", t)...)
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return domain.Todo{}, err
+	}
+	return t, nil
+}
+
+func (s *Store) lastSiblingRank(ctx context.Context, projectID, parentID string) (string, error) {
+	rows, err := s.db.Query(ctx, `SELECT COALESCE(MAX(rank), '') FROM todo
+		WHERE project_id = ? AND parent_id = ? AND deleted_at = 0`, projectID, parentID)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) == 1 && len(rows.Values[0]) == 1 {
+		return asString(rows.Values[0][0]), nil
+	}
+	return "", nil
+}
+
+var todoFields = map[string]string{
+	"title":        "title",
+	"note_md":      "note_md",
+	"status":       "status",
+	"priority":     "priority",
+	"due_at":       "due_at",
+	"start_at":     "start_at",
+	"completed_at": "completed_at",
+	"parent_id":    "parent_id",
+	"rank":         "rank",
+}
+
+func (s *Store) UpdateTodo(ctx context.Context, id, field string, value any) error {
+	col, ok := todoFields[field]
+	if !ok {
+		return fmt.Errorf("unknown todo field %q", field)
+	}
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE todo SET " + col + " = ?, updated_at = ? WHERE id = ?",
+		Args: []any{value, time.Now().UnixMicro(), id},
+	}}
+	stmts = append(stmts, s.record("todo", id, field, value)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+func (s *Store) MoveTodo(ctx context.Context, id, parentID, rank string) error {
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE todo SET parent_id = ?, rank = ?, updated_at = ? WHERE id = ?",
+		Args: []any{parentID, rank, now, id},
+	}}
+	stmts = append(stmts, s.record("todo", id, "parent_id", parentID)...)
+	stmts = append(stmts, s.record("todo", id, "rank", rank)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+func (s *Store) DeleteTodo(ctx context.Context, id string) error {
+	rows, err := s.db.Query(ctx, `WITH RECURSIVE tree(id) AS (
+		SELECT id FROM todo WHERE id = ?
+		UNION ALL
+		SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id
+	) SELECT id FROM tree`, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2)
+	for _, r := range rows.Values {
+		rid := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET deleted_at = ?, updated_at = ? WHERE id = ?",
+			Args: []any{now, now, rid},
+		})
+		stmts = append(stmts, s.record("todo", rid, "deleted_at", now)...)
+		rems, err := s.db.Query(ctx, "SELECT id FROM reminder WHERE todo_id = ? AND deleted_at = 0", rid)
+		if err != nil {
+			return err
+		}
+		for _, rr := range rems.Values {
+			reid := asString(rr[0])
+			stmts = append(stmts, mysqlite.Statement{
+				SQL:  "UPDATE reminder SET deleted_at = ?, updated_at = ?, enabled = 0 WHERE id = ?",
+				Args: []any{now, now, reid},
+			})
+			stmts = append(stmts, s.record("reminder", reid, "deleted_at", now)...)
+		}
+	}
+	if len(stmts) == 0 {
+		return ErrNotFound
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
+func (s *Store) ListComments(ctx context.Context, todoID string) ([]domain.Comment, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, created_at, updated_at
+		FROM comment WHERE todo_id = ? AND deleted_at = 0 ORDER BY created_at`, todoID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Comment, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Comment{
+			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]),
+			CreatedAt: asInt(r[3]), UpdatedAt: asInt(r[4]),
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) AddComment(ctx context.Context, todoID, bodyMD string) (domain.Comment, error) {
+	bodyMD = strings.TrimSpace(bodyMD)
+	if bodyMD == "" {
+		return domain.Comment{}, errors.New("comment is empty")
+	}
+	now := time.Now().UnixMicro()
+	c := domain.Comment{
+		ID: domain.NewID(), TodoID: todoID, BodyMD: bodyMD,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	stmts := []mysqlite.Statement{{
+		SQL:  "INSERT INTO comment(id, todo_id, body_md, created_at, updated_at) VALUES(?, ?, ?, ?, ?)",
+		Args: []any{c.ID, c.TodoID, c.BodyMD, c.CreatedAt, c.UpdatedAt},
+	}}
+	stmts = append(stmts, s.record("comment", c.ID, "created", c)...)
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return domain.Comment{}, err
+	}
+	return c, nil
+}
+
+func (s *Store) DeleteComment(ctx context.Context, id string) error {
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE comment SET deleted_at = ?, updated_at = ? WHERE id = ?",
+		Args: []any{now, now, id},
+	}}
+	stmts = append(stmts, s.record("comment", id, "deleted_at", now)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+func (s *Store) record(entity, entityID, field string, value any) []mysqlite.Statement {
+	hlc := s.clock.Now()
+	b, _ := json.Marshal(value)
+	now := time.Now().UnixMicro()
+	return []mysqlite.Statement{
+		{
+			SQL:  "INSERT INTO op(id, device_id, entity, entity_id, field, value, hlc, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{domain.NewID(), s.device, entity, entityID, field, string(b), hlc, now},
+		},
+		{
+			SQL:  "INSERT INTO field_clock(entity, entity_id, field, hlc) VALUES(?, ?, ?, ?) ON CONFLICT(entity, entity_id, field) DO UPDATE SET hlc = excluded.hlc",
+			Args: []any{entity, entityID, field, hlc},
+		},
+	}
+}
+
+func asString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	default:
+		return ""
+	}
+}
+
+func asInt(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case float64:
+		return int64(x)
+	case string:
+		n, _ := strconv.ParseInt(x, 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+func (s *Store) CreateAttachment(ctx context.Context, a domain.Attachment) error {
+	stmts := []mysqlite.Statement{{
+		SQL: `INSERT INTO attachment(id, sha256, mime, bytes, width, height, filename, created_at)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?)`,
+		Args: []any{a.ID, a.Sha256, a.Mime, a.Bytes, a.Width, a.Height, a.Filename, a.CreatedAt},
+	}}
+	stmts = append(stmts, s.record("attachment", a.ID, "created", a)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+func (s *Store) GetAttachment(ctx context.Context, id string) (domain.Attachment, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, sha256, mime, bytes, width, height, filename, created_at
+		FROM attachment WHERE id = ? AND deleted_at = 0`, id)
+	if err != nil {
+		return domain.Attachment{}, err
+	}
+	if len(rows.Values) == 0 {
+		return domain.Attachment{}, ErrNotFound
+	}
+	r := rows.Values[0]
+	return domain.Attachment{
+		ID: asString(r[0]), Sha256: asString(r[1]), Mime: asString(r[2]), Bytes: asInt(r[3]),
+		Width: int(asInt(r[4])), Height: int(asInt(r[5])), Filename: asString(r[6]), CreatedAt: asInt(r[7]),
+	}, nil
+}
+
+func (s *Store) ListReminders(ctx context.Context) ([]domain.Reminder, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, todo_id, fire_at, timezone, rrule, channels, enabled, created_at, updated_at, deleted_at
+		FROM reminder WHERE deleted_at = 0 ORDER BY fire_at`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Reminder, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Reminder{
+			ID: asString(r[0]), TodoID: asString(r[1]), FireAt: asInt(r[2]),
+			Timezone: asString(r[3]), RRule: asString(r[4]), Channels: asString(r[5]),
+			Enabled: asInt(r[6]) != 0, CreatedAt: asInt(r[7]), UpdatedAt: asInt(r[8]), DeletedAt: asInt(r[9]),
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) GetTodo(ctx context.Context, id string) (domain.Todo, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+		due_at, start_at, completed_at, archived_at, created_at, updated_at
+		FROM todo WHERE id = ? AND deleted_at = 0`, id)
+	if err != nil {
+		return domain.Todo{}, err
+	}
+	if len(rows.Values) == 0 {
+		return domain.Todo{}, ErrNotFound
+	}
+	todos := scanTodos(rows)
+	return todos[0], nil
+}
+
+func (s *Store) SetReminder(ctx context.Context, todoID string, fireAt int64, timezone, channels string) (domain.Reminder, error) {
+	rows, err := s.db.Query(ctx, "SELECT id FROM reminder WHERE todo_id = ? AND deleted_at = 0 LIMIT 1", todoID)
+	if err != nil {
+		return domain.Reminder{}, err
+	}
+	now := time.Now().UnixMicro()
+	if len(rows.Values) > 0 {
+		id := asString(rows.Values[0][0])
+		stmts := []mysqlite.Statement{{
+			SQL:  "UPDATE reminder SET fire_at = ?, timezone = ?, channels = ?, enabled = 1, updated_at = ? WHERE id = ?",
+			Args: []any{fireAt, timezone, channels, now, id},
+		}}
+		stmts = append(stmts, s.record("reminder", id, "fire_at", fireAt)...)
+		stmts = append(stmts, s.record("reminder", id, "timezone", timezone)...)
+		stmts = append(stmts, s.record("reminder", id, "channels", channels)...)
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return domain.Reminder{}, err
+		}
+		return domain.Reminder{ID: id, TodoID: todoID, FireAt: fireAt, Timezone: timezone, Channels: channels, Enabled: true, UpdatedAt: now}, nil
+	}
+	r := domain.Reminder{
+		ID: domain.NewID(), TodoID: todoID, FireAt: fireAt, Timezone: timezone,
+		Channels: channels, Enabled: true, CreatedAt: now, UpdatedAt: now,
+	}
+	stmts := []mysqlite.Statement{{
+		SQL:  "INSERT INTO reminder(id, todo_id, fire_at, timezone, channels, enabled, created_at, updated_at) VALUES(?, ?, ?, ?, ?, 1, ?, ?)",
+		Args: []any{r.ID, r.TodoID, r.FireAt, r.Timezone, r.Channels, r.CreatedAt, r.UpdatedAt},
+	}}
+	stmts = append(stmts, s.record("reminder", r.ID, "created", r)...)
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return domain.Reminder{}, err
+	}
+	return r, nil
+}
+
+func (s *Store) DeleteReminderForTodo(ctx context.Context, todoID string) error {
+	rows, err := s.db.Query(ctx, "SELECT id FROM reminder WHERE todo_id = ? AND deleted_at = 0", todoID)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2)
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE reminder SET deleted_at = ?, updated_at = ?, enabled = 0 WHERE id = ?",
+			Args: []any{now, now, id},
+		})
+		stmts = append(stmts, s.record("reminder", id, "deleted_at", now)...)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}

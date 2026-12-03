@@ -1,0 +1,24 @@
+{
+  "name": "Mallowen",
+  "identifier": "dev.mallowen.app",
+  "version": "0.1.0",
+  "urlSchemes": [
+    "mallowen"
+  ],
+  "android": {
+    "minSdk": 26,
+    "permissions": [
+      "SCHEDULE_EXACT_ALARM",
+      "RECEIVE_BOOT_COMPLETED",
+      "VIBRATE"
+    ],
+    "splash": "#0F172A"
+  },
+  "ios": {
+    "minimumSystemVersion": "17.0"
+  },
+  "macos": {
+    "minimumSystemVersion": "13.0"
+  },
+  "main": "./cmd/mallowen"
+}

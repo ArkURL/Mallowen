@@ -1,0 +1,135 @@
+<div align="center">
+
+# Mallowen
+
+**本地优先的原生 macOS Todo 应用**
+
+用 Go 编写，由 [mygo](https://github.com/egoist/mygo) 渲染原生界面，
+[onevra](https://github.com/oneo-me/onevra) 提供桌面组件。
+
+简体中文 | [English](README.en.md)
+
+[![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/)
+[![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple&logoColor=white)](#)
+[![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![Built with mygo](https://img.shields.io/badge/built%20with-mygo-6C47FF)](https://github.com/egoist/mygo)
+[![UI](https://img.shields.io/badge/UI-onevra-111111)](https://github.com/oneo-me/onevra)
+[![Status](https://img.shields.io/badge/status-alpha-orange)](#)
+
+</div>
+
+> **状态：Alpha。** 目前聚焦 macOS，Android 在路线图中。
+
+## 为什么是 Mallowen
+
+大多数 Todo 应用把数据放在别人的服务器上，或者用 WebView 套一层桌面外壳。
+Mallowen 反过来：
+
+- **Local-first**：所有数据先写入本地 SQLite，离线完整可用。
+- **原生界面**：由 mygo 在 GPU 上绘制，没有 HTML、JavaScript 或 WebView。
+- **操作日志**：每次写入都会记录一个字段级 op，为后续多设备同步做准备。
+- **自己的数据**：没有遥测，没有账号，没有默认联网。
+
+## 功能
+
+- 多项目侧边栏，快速切换
+- 任意层级嵌套 todo，虚拟化树形列表
+- Todo 详情：标题、完成状态、截止日期与时间
+- 富文本评论：粗体、斜体、列表、链接、标题
+- 评论图片：文件选择或剪贴板粘贴，自动缩放并内容寻址存储
+- 提醒：macOS 本地通知，应用关闭后仍由系统触发
+- 深色/浅色主题，跟随 onevra 设计系统
+- SQLite 持久化 + 操作日志（op log）
+
+### 平台状态
+
+| 平台 | 状态 |
+| --- | --- |
+| macOS | Alpha，可用 |
+| Android | 计划中 |
+| Windows / Linux | 未验证 |
+
+## 快速开始
+
+### 环境要求
+
+- macOS 13+
+- Go 1.27.3+（首次运行会自动下载对应工具链）
+- 提醒功能需要允许 macOS 通知
+
+### 运行
+
+```sh
+git clone https://github.com/arkurl/Mallowen.git
+cd Mallowen
+go tool mygo dev
+```
+
+首次运行会下载依赖、构建 Swift 原生模块并启动开发版应用。
+
+### 测试
+
+```sh
+go test ./...
+go vet ./...
+go tool mygo native check internal/reminders/localnotify
+```
+
+## 项目结构
+
+| 路径 | 作用 |
+| --- | --- |
+| `cmd/mallowen` | macOS 应用入口与界面 |
+| `internal/domain` | Project、Todo、Comment、Reminder、ID、排序 |
+| `internal/op` | 混合逻辑时钟（HLC）与操作值 |
+| `internal/store/sqlite` | Schema、迁移、CRUD、append-only op log |
+| `internal/app` | 用例层，UI 的唯一写入入口 |
+| `internal/attachments` | 图片压缩与内容寻址 blob 存储 |
+| `internal/reminders` | 提醒同步、应用内 fallback、原生接口 |
+| `internal/reminders/localnotify` | Swift / UserNotifications 原生模块 |
+| `docs/adr` | 架构决策记录 |
+| `reference/OpenTodo` | 只读参考，不提交、不复制代码 |
+
+## 数据与隐私
+
+- 数据库：`~/Library/Application Support/Mallowen Dev/mallowen.db`（开发版）
+- 图片：同目录下的 `blobs/`
+- 当前版本不发起网络请求，也没有遥测
+- 未来的云同步将作为可选的自托管服务提供
+
+## 路线图
+
+- [x] macOS 项目与嵌套 todo
+- [x] 富文本评论与图片
+- [x] 本地提醒与系统通知
+- [ ] 搜索、快速添加、撤销
+- [ ] 自托管同步服务
+- [ ] MCP 与 AI 辅助
+- [ ] Android 客户端
+
+## 架构决策
+
+- [ADR-001：原生 UI + 平台适配层](docs/adr/0001-native-ui-with-platform-kit.md)
+- [ADR-002：本地优先的 op-log 同步](docs/adr/0002-local-first-sync.md)
+- [ADR-003：评论使用 Markdown + 附件 URL](docs/adr/0003-rich-text-comments.md)
+
+## 参与贡献
+
+欢迎 Issue 和 Pull Request。提交前请确保：
+
+```sh
+gofmt -w .
+go test ./...
+go vet ./...
+```
+
+## 许可证
+
+[MIT](LICENSE)
+
+## 致谢
+
+- [mygo](https://github.com/egoist/mygo) — Go 原生 GPU UI 与桌面/移动应用框架
+- [onevra](https://github.com/oneo-me/onevra) — 基于 mygo 的桌面组件库
+- [OpenTodo](https://github.com/OpenTodoApp/OpenTodo) — 产品与同步思路参考（AGPL-3.0，仅阅读，不复制代码）
+- [Lucide](https://lucide.dev) — onevra 使用的图标集
