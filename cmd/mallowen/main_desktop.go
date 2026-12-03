@@ -472,7 +472,6 @@ func (u *uiApp) left(c *ui.Context) {
 			ui.Text(c, u.t("app.search")).FontSize(11.5).TextColor(c.Theme().TextMuted)
 		})
 		search.Padding(0, 9)
-		ui.Spacer(c)
 
 		ui.Column(c).Gap(2).Padding(8, 0, 0, 0).Children(func() {
 			u.navItem(c, app.ViewToday, lucide.CalendarDays, u.t("app.today"), u.app.Count(app.ViewToday))
@@ -498,6 +497,15 @@ func (u *uiApp) left(c *ui.Context) {
 					u.addProject()
 				}
 			})
+		}
+		visibleProjects := 0
+		for _, p := range u.app.Projects {
+			if p.Name != "Inbox" && p.Name != "收件箱" {
+				visibleProjects++
+			}
+		}
+		if visibleProjects == 0 {
+			ui.Text(c, u.t("app.no_projects")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(0, 8)
 		}
 		for i, p := range u.app.Projects {
 			if p.Name == "Inbox" || p.Name == "收件箱" {
@@ -532,15 +540,13 @@ func (u *uiApp) left(c *ui.Context) {
 		ui.Spacer(c)
 		sync := ui.Row(c).Padding(0, 8, 6, 8).Gap(7).Children(func() {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().Accent)
-			ui.Text(c, u.t("app.synced")).FontSize(10).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)
 		})
 		_ = sync
 		settings := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
 		settings.Children(func() {
 			components.Icon(c, lucide.Settings).Size(14, 14).TextColor(c.Theme().TextMuted)
 			ui.Text(c, u.t("app.settings")).FontSize(12)
-			ui.Spacer(c)
-			ui.Text(c, "⌘,").FontSize(9).TextColor(c.Theme().TextMuted)
 		})
 		settings.OnClick(u.openSettings)
 		me := ui.Row(c).Padding(0, 8, 7, 8).Gap(8).Children(func() {
@@ -583,7 +589,7 @@ func (u *uiApp) viewSub() string {
 
 func (u *uiApp) content(c *ui.Context) {
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 24, 24, 0).Gap(0).Children(func() {
+	ui.Column(c).Fill().Padding(top, 24, 0, 24).Gap(12).Children(func() {
 		header := ui.Row(c).AlignSelf(ui.Stretch).Gap(12)
 		header.Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
@@ -592,12 +598,8 @@ func (u *uiApp) content(c *ui.Context) {
 				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
 			})
 			ui.Spacer(c)
-			search := u.iconButton(c, lucide.Search, u.t("app.search"))
-			if search.Clicked() {
-				u.app.Status = ""
-			}
+			u.iconButton(c, lucide.Search, u.t("app.search"))
 		})
-		ui.Spacer(c).Height(14)
 		summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
 		summary.Children(func() {
 			ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(c.Theme().Surface).Children(func() {
@@ -609,22 +611,19 @@ func (u *uiApp) content(c *ui.Context) {
 				})
 			}
 		})
-		ui.Spacer(c).Height(15)
-		ui.Text(c, u.t("app.add_task_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
-		ui.Spacer(c).Height(5)
 		quick := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(0, 12).Gap(10).Radius(11).Border(1, c.Theme().Border).Background(c.Theme().Surface)
 		quick.Children(func() {
 			plus := ui.Column(c).Width(22).Height(22).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
 			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
+			if u.newTodo == "" {
+				ui.Text(c, u.t("app.add_task_hint")).FontSize(12).TextColor(c.Theme().TextMuted)
+			}
 			in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1)
 			in.OnSubmit(u.addRootTodo)
 			ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
 		})
-		ui.Spacer(c).Height(14)
-
 		if len(u.app.Todos) == 0 {
 			ui.Text(c, u.t("app.no_tasks")).TextColor(c.Theme().TextMuted).Padding(12)
-			ui.Spacer(c)
 			return
 		}
 		if u.app.View.Flat() {
@@ -668,7 +667,7 @@ func (u *uiApp) row(c *ui.Context, id string) {
 		}
 	})
 	row.Children(func() {
-		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().Border)
+		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55))
 		if done {
 			box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
 			box.Children(func() {
@@ -706,7 +705,7 @@ func (u *uiApp) row(c *ui.Context, id string) {
 					u.chip(c, lucide.Bell, u.date(time.UnixMicro(r.FireAt)), true)
 				}
 				if u.app.View.Flat() {
-					if p := u.app.Project(t.ProjectID); p != nil {
+					if p := u.app.Project(t.ProjectID); p != nil && p.Name != "Inbox" && p.Name != "收件箱" {
 						u.chip(c, lucide.Folder, p.Name, false)
 					}
 				}
@@ -759,7 +758,7 @@ func (u *uiApp) detail(c *ui.Context) {
 					}
 					u.saveTitleNow(t.ID, u.draftTitle)
 				})
-				more := ui.Button(c, "⋯").Width(28)
+				more := u.iconButton(c, lucide.Ellipsis, u.t("app.more"))
 				if more.Clicked() {
 					u.menuOpen = !u.menuOpen
 				}
@@ -789,22 +788,26 @@ func (u *uiApp) detail(c *ui.Context) {
 			})
 
 			ui.Text(c, u.t("app.due")).FontSize(11).TextColor(c.Theme().TextMuted)
-			changed := ui.DateInput(c, &u.due).Changed()
-			changed = ui.TimeInput(c, &u.due).Changed() || changed
-			if changed {
-				u.saveDue(t.ID)
-			}
+			ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+				date := ui.DateInput(c, &u.due).Grow(1)
+				timeInput := ui.TimeInput(c, &u.due).Grow(1)
+				if date.Changed() || timeInput.Changed() {
+					u.saveDue(t.ID)
+				}
+			})
 
 			on := u.reminderOn
 			if ui.Checkbox(c, &on, u.t("app.reminder")).Changed() {
 				u.setReminder(t.ID, on)
 			}
 			if u.reminderOn {
-				rchanged := ui.DateInput(c, &u.reminderAt).Changed()
-				rchanged = ui.TimeInput(c, &u.reminderAt).Changed() || rchanged
-				if rchanged {
-					u.saveReminder(t.ID)
-				}
+				ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+					date := ui.DateInput(c, &u.reminderAt).Grow(1)
+					timeInput := ui.TimeInput(c, &u.reminderAt).Grow(1)
+					if date.Changed() || timeInput.Changed() {
+						u.saveReminder(t.ID)
+					}
+				})
 			}
 
 			ui.Divider(c)

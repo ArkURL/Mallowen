@@ -111,7 +111,6 @@ func (u *uiApp) settingsNav(c *ui.Context, section string, icon func() *ui.SVG, 
 func (u *uiApp) settingsHeader(c *ui.Context, title, desc string) {
 	ui.Text(c, title).FontSize(22).Bold()
 	ui.Text(c, desc).FontSize(11).TextColor(c.Theme().TextMuted)
-	ui.Spacer(c).Height(4)
 }
 
 func (u *uiApp) settingsGroup(c *ui.Context, title string, body func()) {
@@ -143,7 +142,7 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 	s := u.app.Settings
 	u.settingsHeader(c, u.t("settings.general"), u.t("settings.general_desc"))
 
-	u.settingsGroup(c, u.t("settings.general"), func() {
+	u.settingsGroup(c, u.t("settings.language_region"), func() {
 		langIdx := 0
 		if u.app.Language == i18n.EN {
 			langIdx = 1
@@ -179,6 +178,8 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 				u.saveSettings()
 			})
 		})
+	})
+	u.settingsGroup(c, u.t("settings.startup"), func() {
 		startOptions := []string{"today", "inbox", "last"}
 		startLabels := []string{u.t("settings.today"), u.t("settings.inbox"), u.t("settings.last")}
 		startIdx := indexOf(startOptions, s.StartView)
@@ -201,7 +202,7 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 func (u *uiApp) settingsAppearance(c *ui.Context) {
 	s := u.app.Settings
 	u.settingsHeader(c, u.t("settings.appearance"), u.t("settings.appearance_desc"))
-	u.settingsGroup(c, u.t("settings.appearance"), func() {
+	u.settingsGroup(c, u.t("settings.theme_group"), func() {
 		themeOptions := []string{"system", "light", "dark"}
 		themeLabels := []string{u.t("settings.system"), u.t("settings.light"), u.t("settings.dark")}
 		themeIdx := indexOf(themeOptions, s.Theme)
@@ -252,7 +253,7 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 func (u *uiApp) settingsNotifications(c *ui.Context) {
 	s := u.app.Settings
 	u.settingsHeader(c, u.t("settings.notifications"), u.t("settings.notifications_desc"))
-	u.settingsGroup(c, u.t("settings.notifications"), func() {
+	u.settingsGroup(c, u.t("settings.reminder_group"), func() {
 		on := s.Notifications
 		u.settingsRow(c, u.t("settings.enable_notifications"), u.t("settings.enable_notifications_desc"), func() {
 			if ui.Switch(c, &on).Changed() {
@@ -283,7 +284,7 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 func (u *uiApp) settingsBehavior(c *ui.Context) {
 	s := u.app.Settings
 	u.settingsHeader(c, u.t("settings.behavior"), u.t("settings.behavior_desc"))
-	u.settingsGroup(c, u.t("settings.behavior"), func() {
+	u.settingsGroup(c, u.t("settings.task_group"), func() {
 		on := s.ConfirmDelete
 		u.settingsRow(c, u.t("settings.confirm_delete"), u.t("settings.confirm_delete_desc"), func() {
 			if ui.Switch(c, &on).Changed() {
@@ -331,7 +332,7 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 func (u *uiApp) settingsData(c *ui.Context) {
 	u.settingsHeader(c, u.t("settings.data"), u.t("settings.data_desc"))
 	dir, _ := mygo.App.Path(mygo.PathUserData)
-	u.settingsGroup(c, u.t("settings.data"), func() {
+	u.settingsGroup(c, u.t("settings.storage_group"), func() {
 		u.settingsRow(c, u.t("settings.database"), dir, func() {
 			if ui.Button(c, u.t("settings.show_in_finder")).Clicked() {
 				mygo.Shell.ShowItemInFolder(dir)
@@ -364,7 +365,7 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 			}
 		})
 	})
-	u.settingsGroup(c, u.t("settings.about"), func() {
+	u.settingsGroup(c, u.t("settings.support_group"), func() {
 		u.settingsRow(c, u.t("settings.check_updates"), u.t("settings.check_updates_desc"), func() {
 			ui.Button(c, u.t("settings.check"))
 		})

@@ -1,0 +1,112 @@
+//go:build darwin || windows || linux
+
+package main
+
+import (
+	"context"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+
+	"github.com/arkurl/Mallowen/internal/app"
+	"github.com/arkurl/Mallowen/internal/store/sqlite"
+)
+
+func previewUI(t *testing.T) *uiApp {
+	t.Helper()
+	ctx := context.Background()
+	st, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "preview.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	a, err := app.New(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &uiApp{app: a, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+	a.OpenView(ctx, app.ViewToday)
+	titles := []string{
+		"完成设置面板的信息架构",
+		"把提醒的默认提前量写进设置",
+		"确认深色模式的对比度",
+		"写一篇关于 local-first 的设计说明",
+	}
+	var first string
+	for i, title := range titles {
+		id, err := a.AddTodo(ctx, title, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = id
+			if err := a.SetReminder(ctx, id, time.Now().Add(2*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		due := time.Now().Add(time.Duration(i+1) * time.Hour).Truncate(time.Minute)
+		if err := a.SetDue(ctx, id, due); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.AddComment(ctx, first, "参考了 Arc 和 Things 的设置结构，左侧分类、右侧单页滚动。"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SelectTodo(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func (u *uiApp) previewView(c *ui.Context) {
+	c.SetTheme(u.palette(c))
+	th := c.Theme()
+	ui.Row(c).Fill().Background(th.Background).Children(func() {
+		ui.Column(c).Width(236).AlignSelf(ui.Stretch).Background(th.SurfaceHover).Children(func() { u.left(c) })
+		ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Children(func() { u.content(c) })
+		ui.Column(c).Width(360).AlignSelf(ui.Stretch).Background(th.SurfaceHover).Children(func() { u.detail(c) })
+	})
+}
+
+func savePreview(t *testing.T, tt *ui.Tester, path string) {
+	t.Helper()
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("no frame")
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreview(t *testing.T) {
+	if os.Getenv("MALLOWEN_PREVIEW") == "" {
+		t.Skip("set MALLOWEN_PREVIEW=1 to write previews")
+	}
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	savePreview(t, tt, "/tmp/mallowen-app.png")
+	tt.SetDark(true)
+	tt.Frame()
+	savePreview(t, tt, "/tmp/mallowen-app-dark.png")
+
+	u.settingsSection = "general"
+	st := ui.NewTester(u.settingsView, 980, 700)
+	savePreview(t, st, "/tmp/mallowen-settings-go.png")
+	st.SetDark(true)
+	st.Frame()
+	savePreview(t, st, "/tmp/mallowen-settings-dark.png")
+
+	u.settingsSection = "appearance"
+	sa := ui.NewTester(u.settingsView, 980, 700)
+	savePreview(t, sa, "/tmp/mallowen-settings-appearance.png")
+}
