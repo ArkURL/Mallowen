@@ -52,7 +52,6 @@ type uiApp struct {
 	subtaskOpen     bool
 	confirmDelete   bool
 	menuOpen        bool
-	imageMenuOpen   bool
 	settingsSection string
 
 	draftTitle string
@@ -146,7 +145,6 @@ func (u *uiApp) syncDrafts() {
 	u.subtaskOpen = false
 	u.confirmDelete = false
 	u.menuOpen = false
-	u.imageMenuOpen = false
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -199,24 +197,24 @@ func (u *uiApp) loadImage(url string) (ui.ImageSource, error) {
 	return bm, nil
 }
 
-func (u *uiApp) insertImage(data []byte, name string) {
+func (u *uiApp) insertImage(data []byte, name string) bool {
 	if u.doc == nil {
-		return
+		return false
 	}
 	encoded, w, h, err := attachments.Prepare(data)
 	if err != nil {
 		u.fail(err)
-		return
+		return false
 	}
 	a, err := u.attachments.Add(context.Background(), name, "image/jpeg", encoded, w, h)
 	if err != nil {
 		u.fail(err)
-		return
+		return false
 	}
 	bm, err := ui.DecodeBitmap(encoded)
 	if err != nil {
 		u.fail(err)
-		return
+		return false
 	}
 	width, height := float32(w), float32(h)
 	if width > 320 {
@@ -227,39 +225,15 @@ func (u *uiApp) insertImage(data []byte, name string) {
 		Image: bm, Name: name, URL: attachmentPrefix + a.ID, Width: width, Height: height,
 	})
 	u.app.Status = "status.image_added"
+	return true
 }
 
-func (u *uiApp) pickImage() {
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
-		Parent: u.win,
-		Title:  u.t("app.dialog_add_image"),
-		Filters: []mygo.FileFilter{{
-			Name:       u.t("app.dialog_images"),
-			Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp"},
-		}},
-	})
-	if err != nil {
-		u.fail(err)
-		return
-	}
-	if len(paths) == 0 {
-		return
-	}
-	data, err := os.ReadFile(paths[0])
-	if err != nil {
-		u.fail(err)
-		return
-	}
-	u.insertImage(data, filepath.Base(paths[0]))
-}
-
-func (u *uiApp) pasteImage() {
+func (u *uiApp) pasteImage() bool {
 	data := mygo.Clipboard.ReadImage()
 	if len(data) == 0 {
-		u.app.Status = "status.no_image"
-		return
+		return false
 	}
-	u.insertImage(data, u.t("app.pasted_image"))
+	return u.insertImage(data, u.t("app.pasted_image"))
 }
 
 func (u *uiApp) addProject() {
@@ -857,24 +831,14 @@ func (u *uiApp) detail(c *ui.Context) {
 
 			richtext.Editor(c, u.doc, richtext.EditorOptions{
 				Placeholder: u.t("app.comment_hint"),
+				OnCommand: func(name string) bool {
+					if name == "paste" && u.pasteImage() {
+						return true
+					}
+					return false
+				},
 			}).MinHeight(100).AlignSelf(ui.Stretch)
-			ui.Row(c).Gap(6).Children(func() {
-				image := ui.Button(c, u.t("app.image"))
-				if image.Clicked() {
-					u.imageMenuOpen = !u.imageMenuOpen
-				}
-				ui.Popover(c, image, &u.imageMenuOpen, func() {
-					ui.Column(c).Padding(6).Gap(2).Children(func() {
-						if ui.Button(c, u.t("app.choose_image")).Clicked() {
-							u.imageMenuOpen = false
-							u.pickImage()
-						}
-						if ui.Button(c, u.t("app.paste_image")).Clicked() {
-							u.imageMenuOpen = false
-							u.pasteImage()
-						}
-					})
-				})
+			ui.Row(c).Children(func() {
 				ui.Spacer(c)
 				if ui.Button(c, u.t("app.send")).Clicked() {
 					u.submitComment(t.ID)

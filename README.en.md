@@ -36,7 +36,7 @@ desktop shell. Mallowen goes the other way:
 - Nested todos at any depth, in a virtualized outline
 - Todo detail: title, completion, due date and time
 - Rich-text comments: bold, italic, lists, links, headings
-- Images in comments: file picker or clipboard paste, auto-scaled and content-addressed
+- Images in comments: paste directly from the clipboard, auto-scaled and content-addressed
 - Reminders through macOS local notifications, fired by the system even when the app is closed
 - Chinese and English UI, Chinese by default
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
