@@ -513,3 +513,19 @@ func (s *Store) DeleteReminderForTodo(ctx context.Context, todoID string) error 
 	_, err = s.db.Transaction(ctx, stmts)
 	return err
 }
+
+func (s *Store) GetMeta(ctx context.Context, key string) (string, error) {
+	rows, err := s.db.Query(ctx, "SELECT value FROM meta WHERE key = ?", key)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return "", nil
+	}
+	return asString(rows.Values[0][0]), nil
+}
+
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, err := s.db.Execute(ctx, "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value)
+	return err
+}

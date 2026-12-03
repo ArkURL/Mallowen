@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/domain"
+	"github.com/arkurl/Mallowen/internal/i18n"
 	"github.com/arkurl/Mallowen/internal/reminders"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
 )
@@ -19,6 +21,7 @@ type App struct {
 	Todos     []domain.Todo
 	Comments  []domain.Comment
 	Reminders []domain.Reminder
+	Language  i18n.Lang
 
 	SelectedProject string
 	SelectedTodo    string
@@ -26,7 +29,8 @@ type App struct {
 }
 
 func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Service) (*App, error) {
-	a := &App{store: store, reminderSvc: reminderSvc}
+	lang, _ := store.GetMeta(ctx, "language")
+	a := &App{store: store, reminderSvc: reminderSvc, Language: i18n.Normalize(lang)}
 	if err := a.EnsureInbox(ctx); err != nil {
 		return nil, err
 	}
@@ -47,6 +51,15 @@ func (a *App) EnsureInbox(ctx context.Context) error {
 	}
 	_, err = a.store.CreateProject(ctx, "Inbox")
 	return err
+}
+
+// SetLanguage remembers the language and reports it to the UI.
+func (a *App) SetLanguage(ctx context.Context, lang i18n.Lang) error {
+	if err := a.store.SetMeta(ctx, "language", string(lang)); err != nil {
+		return err
+	}
+	a.Language = lang
+	return nil
 }
 
 func (a *App) Reload(ctx context.Context) error {
@@ -141,7 +154,7 @@ func (a *App) SetReminder(ctx context.Context, todoID string, at time.Time) erro
 	if _, err := a.store.SetReminder(ctx, todoID, at.UnixMicro(), time.Local.String(), "local"); err != nil {
 		return err
 	}
-	a.Status = "Reminder set"
+	a.Status = "status.reminder_set"
 	return a.Reload(ctx)
 }
 
@@ -163,7 +176,7 @@ func (a *App) ClearReminder(ctx context.Context, todoID string) error {
 	if err := a.store.DeleteReminderForTodo(ctx, todoID); err != nil {
 		return err
 	}
-	a.Status = "Reminder cleared"
+	a.Status = "status.reminder_cleared"
 	return a.Reload(ctx)
 }
 
@@ -213,7 +226,7 @@ func (a *App) AddProject(ctx context.Context, name string) error {
 	}
 	a.SelectedProject = p.ID
 	a.SelectedTodo = ""
-	a.Status = "Project created"
+	a.Status = "status.project_created"
 	return a.Reload(ctx)
 }
 
@@ -226,7 +239,7 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 		return "", err
 	}
 	a.SelectedTodo = t.ID
-	a.Status = "Todo added"
+	a.Status = "status.todo_added"
 	if err := a.Reload(ctx); err != nil {
 		return "", err
 	}
@@ -234,10 +247,14 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 }
 
 func (a *App) SetTitle(ctx context.Context, id, title string) error {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return errors.New("title is empty")
+	}
 	if err := a.store.UpdateTodo(ctx, id, "title", title); err != nil {
 		return err
 	}
-	a.Status = "Title saved"
+	a.Status = ""
 	return a.Reload(ctx)
 }
 
@@ -265,7 +282,7 @@ func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {
 	if err := a.store.UpdateTodo(ctx, id, "due_at", at); err != nil {
 		return err
 	}
-	a.Status = "Due date saved"
+	a.Status = ""
 	return a.Reload(ctx)
 }
 
@@ -276,7 +293,7 @@ func (a *App) DeleteTodo(ctx context.Context, id string) error {
 	if a.SelectedTodo == id {
 		a.SelectedTodo = ""
 	}
-	a.Status = "Todo deleted"
+	a.Status = "status.todo_deleted"
 	return a.Reload(ctx)
 }
 
@@ -284,7 +301,7 @@ func (a *App) AddComment(ctx context.Context, todoID, body string) error {
 	if _, err := a.store.AddComment(ctx, todoID, body); err != nil {
 		return err
 	}
-	a.Status = "Comment added"
+	a.Status = "status.comment_added"
 	return a.Reload(ctx)
 }
 

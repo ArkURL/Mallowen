@@ -1,0 +1,144 @@
+package i18n
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+// Lang is a language the app is written in.
+type Lang string
+
+const (
+	ZH Lang = "zh"
+	EN Lang = "en"
+)
+
+// Normalize maps a BCP 47 tag to a language this package has.
+func Normalize(tag string) Lang {
+	if strings.HasPrefix(strings.ToLower(tag), "en") {
+		return EN
+	}
+	return ZH
+}
+
+// LocaleTag returns the tag for mygo's own texts and date controls.
+func LocaleTag(l Lang) string {
+	if l == EN {
+		return "en"
+	}
+	return "zh-Hans"
+}
+
+// T returns the message for key in l, falling back to English and then key.
+func T(l Lang, key string) string {
+	if m, ok := messages[l]; ok {
+		if s, ok := m[key]; ok {
+			return s
+		}
+	}
+	if s, ok := messages[EN][key]; ok {
+		return s
+	}
+	return key
+}
+
+// F formats the message for key in l.
+func F(l Lang, key string, args ...any) string {
+	return fmt.Sprintf(T(l, key), args...)
+}
+
+// Date formats a time for the language, with the day and minute.
+func Date(l Lang, t time.Time) string {
+	if l == EN {
+		return t.Format("Jan 2, 2006 15:04")
+	}
+	return t.Format("2006年1月2日 15:04")
+}
+
+var messages = map[Lang]map[string]string{
+	ZH: {
+		"app.projects":             "项目",
+		"app.new_project":          "新建项目",
+		"app.add":                  "添加",
+		"app.all_todos":            "所有任务",
+		"app.open_count":           "%d 项未完成",
+		"app.add_task_hint":        "添加任务，按 Enter 保存",
+		"app.no_tasks":             "还没有任务",
+		"app.details":              "详情",
+		"app.select_task":          "选择左侧任务查看详情",
+		"app.title":                "标题",
+		"app.due":                  "截止日期",
+		"app.reminder":             "提醒",
+		"app.add_subtask":          "添加子任务",
+		"app.subtask_hint":         "子任务，按 Enter 保存",
+		"app.delete_task":          "删除任务",
+		"app.confirm_delete":       "确定删除这个任务？",
+		"app.cancel":               "取消",
+		"app.comments":             "评论",
+		"app.no_comments":          "还没有评论",
+		"app.comment_hint":         "写评论…",
+		"app.send":                 "发送",
+		"app.image":                "图片",
+		"app.choose_image":         "选择图片…",
+		"app.paste_image":          "粘贴图片",
+		"app.delete_comment":       "删除评论",
+		"app.switch_language":      "English",
+		"app.test_reminder":        "测试提醒（5 秒）",
+		"app.notifications_denied": "请在系统设置中允许通知",
+		"app.dialog_add_image":     "添加图片",
+		"app.dialog_images":        "图片",
+		"app.pasted_image":         "粘贴的图片",
+		"status.project_created":   "项目已创建",
+		"status.todo_added":        "任务已添加",
+		"status.todo_deleted":      "任务已删除",
+		"status.comment_added":     "评论已添加",
+		"status.reminder_set":      "提醒已设置",
+		"status.reminder_cleared":  "提醒已清除",
+		"status.image_added":       "图片已添加到评论",
+		"status.test_sent":         "5 秒后发送测试提醒",
+		"status.no_image":          "剪贴板中没有图片",
+	},
+	EN: {
+		"app.projects":             "Projects",
+		"app.new_project":          "New project",
+		"app.add":                  "Add",
+		"app.all_todos":            "All tasks",
+		"app.open_count":           "%d open",
+		"app.add_task_hint":        "Add a task, press Enter to save",
+		"app.no_tasks":             "No tasks yet",
+		"app.details":              "Details",
+		"app.select_task":          "Select a task",
+		"app.title":                "Title",
+		"app.due":                  "Due date",
+		"app.reminder":             "Reminder",
+		"app.add_subtask":          "Add subtask",
+		"app.subtask_hint":         "Subtask, press Enter to save",
+		"app.delete_task":          "Delete task",
+		"app.confirm_delete":       "Delete this task?",
+		"app.cancel":               "Cancel",
+		"app.comments":             "Comments",
+		"app.no_comments":          "No comments yet",
+		"app.comment_hint":         "Write a comment…",
+		"app.send":                 "Send",
+		"app.image":                "Image",
+		"app.choose_image":         "Choose image…",
+		"app.paste_image":          "Paste image",
+		"app.delete_comment":       "Delete comment",
+		"app.switch_language":      "中文",
+		"app.test_reminder":        "Test reminder (5s)",
+		"app.notifications_denied": "Allow notifications in System Settings",
+		"app.dialog_add_image":     "Add image",
+		"app.dialog_images":        "Images",
+		"app.pasted_image":         "Pasted image",
+		"status.project_created":   "Project created",
+		"status.todo_added":        "Task added",
+		"status.todo_deleted":      "Task deleted",
+		"status.comment_added":     "Comment added",
+		"status.reminder_set":      "Reminder set",
+		"status.reminder_cleared":  "Reminder cleared",
+		"status.image_added":       "Image added to comment",
+		"status.test_sent":         "Test notification in 5 seconds",
+		"status.no_image":          "No image on the clipboard",
+	},
+}

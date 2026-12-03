@@ -38,6 +38,7 @@ desktop shell. Mallowen goes the other way:
 - Rich-text comments: bold, italic, lists, links, headings
 - Images in comments: file picker or clipboard paste, auto-scaled and content-addressed
 - Reminders through macOS local notifications, fired by the system even when the app is closed
+- Chinese and English UI, Chinese by default
 - Light and dark appearance through onevra
 - SQLite persistence with an append-only operation log
 
@@ -83,6 +84,7 @@ go tool mygo native check internal/reminders/localnotify
 | `cmd/mallowen` | macOS app entry point and views |
 | `internal/domain` | Projects, todos, comments, reminders, IDs, ranks |
 | `internal/op` | Hybrid logical clock and operation values |
+| `internal/i18n` | Chinese/English messages, date formats, language switching |
 | `internal/store/sqlite` | Schema, migrations, CRUD, append-only op log |
 | `internal/app` | Use cases and the only writer to the store |
 | `internal/attachments` | Image processing and content-addressed blob storage |

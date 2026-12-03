@@ -49,7 +49,7 @@ func TestInsertAndLoadImage(t *testing.T) {
 		doc:         richtext.NewDocument(richtext.NewText("")),
 	}
 	u.insertImage(src.Bytes(), "blue.png")
-	if u.app.Status != "Image added to comment" {
+	if u.app.Status != "status.image_added" {
 		t.Fatalf("status = %q", u.app.Status)
 	}
 	md := u.doc.Text().Markdown()

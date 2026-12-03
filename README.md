@@ -38,6 +38,7 @@ Mallowen 反过来：
 - 富文本评论：粗体、斜体、列表、链接、标题
 - 评论图片：文件选择或剪贴板粘贴，自动缩放并内容寻址存储
 - 提醒：macOS 本地通知，应用关闭后仍由系统触发
+- 中文 / English 界面，默认中文
 - 深色/浅色主题，跟随 onevra 设计系统
 - SQLite 持久化 + 操作日志（op log）
 
@@ -82,6 +83,7 @@ go tool mygo native check internal/reminders/localnotify
 | `cmd/mallowen` | macOS 应用入口与界面 |
 | `internal/domain` | Project、Todo、Comment、Reminder、ID、排序 |
 | `internal/op` | 混合逻辑时钟（HLC）与操作值 |
+| `internal/i18n` | 中英文消息、日期格式与语言切换 |
 | `internal/store/sqlite` | Schema、迁移、CRUD、append-only op log |
 | `internal/app` | 用例层，UI 的唯一写入入口 |
 | `internal/attachments` | 图片压缩与内容寻址 blob 存储 |

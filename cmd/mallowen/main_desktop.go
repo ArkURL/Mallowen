@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/attachments"
+	"github.com/arkurl/Mallowen/internal/i18n"
 	"github.com/arkurl/Mallowen/internal/reminders"
 	"github.com/arkurl/Mallowen/internal/reminders/localnotify"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
@@ -38,18 +40,51 @@ type uiApp struct {
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
 
-	newProject string
-	newTodo    string
-	newChild   string
+	newProject     string
+	newProjectOpen bool
+	newTodo        string
+	newChild       string
+	subtaskOpen    bool
+	confirmDelete  bool
+	menuOpen       bool
+	imageMenuOpen  bool
 
-	draftTitle  string
-	draftFor    string
-	due         time.Time
-	reminderAt  time.Time
-	reminderFor string
+	draftTitle string
+	draftFor   string
+	due        time.Time
+	reminderOn bool
+	reminderAt time.Time
+	titleTimer *time.Timer
 
 	doc    *richtext.Document
 	docFor string
+}
+
+func (u *uiApp) t(key string) string { return i18n.T(u.app.Language, key) }
+func (u *uiApp) tf(key string, args ...any) string {
+	return i18n.F(u.app.Language, key, args...)
+}
+
+func (u *uiApp) statusText() string {
+	s := u.app.Status
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "status.") || strings.HasPrefix(s, "app.") {
+		return i18n.T(u.app.Language, s)
+	}
+	return s
+}
+
+func (u *uiApp) fail(err error) {
+	if err == nil {
+		return
+	}
+	if errors.Is(err, reminders.ErrDenied) {
+		u.app.Status = "app.notifications_denied"
+		return
+	}
+	u.app.Status = err.Error()
 }
 
 func (u *uiApp) syncDrafts() {
@@ -59,6 +94,10 @@ func (u *uiApp) syncDrafts() {
 	}
 	u.draftFor = sel
 	u.docFor = sel
+	u.subtaskOpen = false
+	u.confirmDelete = false
+	u.menuOpen = false
+	u.imageMenuOpen = false
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -71,10 +110,11 @@ func (u *uiApp) syncDrafts() {
 		u.draftTitle = ""
 		u.due = time.Now().Add(24 * time.Hour).Truncate(time.Minute)
 	}
-	u.reminderFor = sel
 	if r := u.app.ReminderFor(sel); r != nil {
+		u.reminderOn = true
 		u.reminderAt = time.UnixMicro(r.FireAt)
 	} else {
+		u.reminderOn = false
 		u.reminderAt = u.due.Add(time.Hour)
 	}
 }
@@ -112,17 +152,17 @@ func (u *uiApp) insertImage(data []byte, name string) {
 	}
 	encoded, w, h, err := attachments.Prepare(data)
 	if err != nil {
-		u.app.Status = "Image: " + err.Error()
+		u.fail(err)
 		return
 	}
 	a, err := u.attachments.Add(context.Background(), name, "image/jpeg", encoded, w, h)
 	if err != nil {
-		u.app.Status = "Image: " + err.Error()
+		u.fail(err)
 		return
 	}
 	bm, err := ui.DecodeBitmap(encoded)
 	if err != nil {
-		u.app.Status = "Image: " + err.Error()
+		u.fail(err)
 		return
 	}
 	width, height := float32(w), float32(h)
@@ -133,20 +173,20 @@ func (u *uiApp) insertImage(data []byte, name string) {
 	u.doc.InsertAttachment(&richtext.Attachment{
 		Image: bm, Name: name, URL: attachmentPrefix + a.ID, Width: width, Height: height,
 	})
-	u.app.Status = "Image added to comment"
+	u.app.Status = "status.image_added"
 }
 
 func (u *uiApp) pickImage() {
 	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: u.win,
-		Title:  "Add image",
+		Title:  u.t("app.dialog_add_image"),
 		Filters: []mygo.FileFilter{{
-			Name:       "Images",
+			Name:       u.t("app.dialog_images"),
 			Extensions: []string{"png", "jpg", "jpeg", "gif", "webp", "bmp"},
 		}},
 	})
 	if err != nil {
-		u.app.Status = err.Error()
+		u.fail(err)
 		return
 	}
 	if len(paths) == 0 {
@@ -154,7 +194,7 @@ func (u *uiApp) pickImage() {
 	}
 	data, err := os.ReadFile(paths[0])
 	if err != nil {
-		u.app.Status = err.Error()
+		u.fail(err)
 		return
 	}
 	u.insertImage(data, filepath.Base(paths[0]))
@@ -163,72 +203,196 @@ func (u *uiApp) pickImage() {
 func (u *uiApp) pasteImage() {
 	data := mygo.Clipboard.ReadImage()
 	if len(data) == 0 {
-		u.app.Status = "No image on the clipboard"
+		u.app.Status = "status.no_image"
 		return
 	}
-	u.insertImage(data, "Pasted image")
+	u.insertImage(data, u.t("app.pasted_image"))
+}
+
+func (u *uiApp) addProject() {
+	name := strings.TrimSpace(u.newProject)
+	if name == "" {
+		return
+	}
+	if err := u.app.AddProject(context.Background(), name); err != nil {
+		u.fail(err)
+		return
+	}
+	u.newProject = ""
+	u.newProjectOpen = false
+	u.draftFor = ""
+}
+
+func (u *uiApp) addRootTodo() {
+	title := strings.TrimSpace(u.newTodo)
+	if title == "" {
+		return
+	}
+	if _, err := u.app.AddTodo(context.Background(), title, ""); err != nil {
+		u.fail(err)
+		return
+	}
+	u.newTodo = ""
+	u.draftFor = ""
+}
+
+func (u *uiApp) addSubtask(parent string) {
+	title := strings.TrimSpace(u.newChild)
+	if title == "" {
+		return
+	}
+	if _, err := u.app.AddTodo(context.Background(), title, parent); err != nil {
+		u.fail(err)
+		return
+	}
+	u.newChild = ""
+	u.subtaskOpen = false
+	u.draftFor = ""
+}
+
+func (u *uiApp) saveTitleNow(id, title string) {
+	if strings.TrimSpace(title) == "" {
+		return
+	}
+	if err := u.app.SetTitle(context.Background(), id, title); err != nil {
+		u.fail(err)
+	}
+}
+
+func (u *uiApp) scheduleTitleSave(id, title string) {
+	if u.titleTimer != nil {
+		u.titleTimer.Stop()
+	}
+	u.titleTimer = time.AfterFunc(450*time.Millisecond, func() {
+		u.win.Update(func() { u.saveTitleNow(id, title) })
+	})
+}
+
+func (u *uiApp) saveDue(id string) {
+	if err := u.app.SetDue(context.Background(), id, u.due); err != nil {
+		u.fail(err)
+	}
+}
+
+func (u *uiApp) setReminder(todoID string, on bool) {
+	ctx := context.Background()
+	if !on {
+		if err := u.app.ClearReminder(ctx, todoID); err != nil {
+			u.fail(err)
+			return
+		}
+		u.reminderOn = false
+		return
+	}
+	if u.reminderAt.Before(time.Now()) {
+		u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
+	}
+	if err := u.app.SetReminder(ctx, todoID, u.reminderAt); err != nil {
+		u.fail(err)
+		u.reminderOn = false
+		return
+	}
+	u.reminderOn = true
+}
+
+func (u *uiApp) saveReminder(todoID string) {
+	if !u.reminderOn {
+		return
+	}
+	if u.reminderAt.Before(time.Now()) {
+		u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
+	}
+	if err := u.app.SetReminder(context.Background(), todoID, u.reminderAt); err != nil {
+		u.fail(err)
+	}
+}
+
+func (u *uiApp) submitComment(todoID string) {
+	body := u.doc.Text().Markdown()
+	if strings.TrimSpace(body) == "" {
+		return
+	}
+	if err := u.app.AddComment(context.Background(), todoID, body); err != nil {
+		u.fail(err)
+		return
+	}
+	u.doc = richtext.NewDocument(richtext.NewText(""))
+}
+
+func (u *uiApp) switchLanguage() {
+	lang := i18n.EN
+	if u.app.Language == i18n.EN {
+		lang = i18n.ZH
+	}
+	if err := u.app.SetLanguage(context.Background(), lang); err != nil {
+		u.fail(err)
+		return
+	}
+	mygo.App.SetLocale(i18n.LocaleTag(lang))
 }
 
 func (u *uiApp) left(c *ui.Context) {
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(8).Children(func() {
-		ui.Text(c, "Mallowen").FontSize(20).Bold()
-		ui.Text(c, "Projects").TextColor(c.Theme().TextMuted).Padding(4, 0, 0, 0)
-		for _, p := range u.app.Projects {
-			label := p.Name
-			if p.ID == u.app.SelectedProject {
-				label = "• " + label
+	ui.Column(c).Fill().Padding(top, 14, 14, 14).Gap(6).Children(func() {
+		ui.Row(c).Children(func() {
+			ui.Text(c, "Mallowen").FontSize(20).Bold()
+			ui.Spacer(c)
+			if ui.Button(c, "+").Width(26).Clicked() {
+				u.newProjectOpen = !u.newProjectOpen
 			}
-			if ui.Button(c, label).Clicked() {
+		})
+		if u.newProjectOpen {
+			ui.Row(c).Gap(6).Children(func() {
+				in := ui.TextInput(c, &u.newProject).Height(28).Grow(1)
+				in.OnSubmit(u.addProject)
+				if ui.Button(c, u.t("app.add")).Clicked() {
+					u.addProject()
+				}
+			})
+		}
+		ui.Text(c, u.t("app.projects")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(4, 2, 0, 2)
+		for _, p := range u.app.Projects {
+			item := ui.Row(c).AlignSelf(ui.Stretch).Padding(6, 8).Radius(6)
+			if p.ID == u.app.SelectedProject {
+				item.Background(c.Theme().Accent.Alpha(0.12))
+			}
+			item.Children(func() {
+				if p.ID == u.app.SelectedProject {
+					ui.Text(c, p.Name).Bold()
+				} else {
+					ui.Text(c, p.Name)
+				}
+			})
+			item.OnClick(func() {
 				if err := u.app.SelectProject(ctx, p.ID); err != nil {
-					u.app.Status = err.Error()
+					u.fail(err)
 				}
 				u.draftFor = ""
-			}
+			})
 		}
 		ui.Spacer(c)
-		ui.TextInput(c, &u.newProject).Grow(1)
-		if ui.Button(c, "New project").Clicked() && u.newProject != "" {
-			if err := u.app.AddProject(ctx, u.newProject); err != nil {
-				u.app.Status = err.Error()
-			} else {
-				u.newProject = ""
-				u.draftFor = ""
-			}
-		}
-		if u.app.Status != "" {
-			ui.Text(c, u.app.Status).TextColor(c.Theme().TextMuted).FontSize(11)
-		}
+		ui.Text(c, u.t("app.switch_language")).FontSize(12).TextColor(c.Theme().Accent).OnClick(u.switchLanguage)
 	})
 }
 
 func (u *uiApp) content(c *ui.Context) {
-	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 20, 20, 20).Gap(10).Children(func() {
-		ui.Row(c).Gap(8).Children(func() {
-			name := "All todos"
+	ui.Column(c).Fill().Padding(top, 20, 20, 20).Gap(8).Children(func() {
+		ui.Row(c).Children(func() {
+			name := u.t("app.all_todos")
 			if p := u.app.Project(u.app.SelectedProject); p != nil {
 				name = p.Name
 			}
 			ui.Text(c, name).FontSize(24).Bold()
 			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("%d open", u.openCount())).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.tf("app.open_count", u.openCount())).TextColor(c.Theme().TextMuted)
 		})
-		ui.Row(c).Gap(8).Children(func() {
-			ui.TextInput(c, &u.newTodo).Grow(1)
-			if ui.PrimaryButton(c, "Add todo").Clicked() && u.newTodo != "" {
-				if _, err := u.app.AddTodo(ctx, u.newTodo, ""); err != nil {
-					u.app.Status = err.Error()
-				} else {
-					u.newTodo = ""
-					u.draftFor = ""
-				}
-			}
-		})
+		ui.Text(c, u.t("app.add_task_hint")).FontSize(11).TextColor(c.Theme().TextMuted)
+		in := ui.TextInput(c, &u.newTodo).Height(34).AlignSelf(ui.Stretch)
+		in.OnSubmit(u.addRootTodo)
 		if len(u.app.Todos) == 0 {
-			ui.Text(c, "No todos yet. Add one above.").TextColor(c.Theme().TextMuted).Padding(12)
+			ui.Text(c, u.t("app.no_tasks")).TextColor(c.Theme().TextMuted).Padding(12)
 		} else {
 			ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
 				u.row(c, id)
@@ -244,28 +408,33 @@ func (u *uiApp) row(c *ui.Context, id string) {
 		return
 	}
 	done := t.Done()
-	ui.Row(c).Gap(8).Children(func() {
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(4, 6).Radius(6).Gap(8)
+	if id == u.app.SelectedTodo {
+		row.Background(c.Theme().Accent.Alpha(0.08))
+	}
+	row.Children(func() {
 		if ui.Checkbox(c, &done, "").Changed() {
 			if err := u.app.SetDone(ctx, id, done); err != nil {
-				u.app.Status = err.Error()
+				u.fail(err)
 			}
 			return
 		}
 		title := t.Title
-		if t.Done() {
-			title = "✓ " + title
+		if title == "" {
+			title = "—"
 		}
-		if ui.Button(c, title).Clicked() {
+		text := ui.Text(c, title).OnClick(func() {
 			if err := u.app.SelectTodo(ctx, id); err != nil {
-				u.app.Status = err.Error()
+				u.fail(err)
 			}
 			u.outline.Open.Add(id)
+		})
+		if t.Done() {
+			text.TextColor(c.Theme().TextMuted)
 		}
 		if t.DueAt > 0 {
-			ui.Text(c, time.UnixMicro(t.DueAt).Format("Jan 2 15:04")).TextColor(c.Theme().TextMuted).FontSize(11)
-		}
-		if id == u.app.SelectedTodo {
-			ui.Text(c, "•").TextColor(c.Theme().Accent)
+			ui.Spacer(c)
+			ui.Text(c, i18n.Date(u.app.Language, time.UnixMicro(t.DueAt))).FontSize(11).TextColor(c.Theme().TextMuted)
 		}
 	})
 }
@@ -284,120 +453,137 @@ func (u *uiApp) detail(c *ui.Context) {
 	u.syncDrafts()
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
+	t := u.app.Todo(u.app.SelectedTodo)
 	ui.Scroll(c).Fill().Children(func() {
 		ui.Column(c).Padding(top, 16, 16, 16).Gap(10).Children(func() {
-			ui.Text(c, "Details").FontSize(18).Bold()
-			t := u.app.Todo(u.app.SelectedTodo)
 			if t == nil {
-				ui.Text(c, "Select a todo to edit it.").TextColor(c.Theme().TextMuted)
+				ui.Text(c, u.t("app.select_task")).TextColor(c.Theme().TextMuted)
 				return
 			}
-			ui.Field(c, "Title", func() { ui.TextInput(c, &u.draftTitle) })
-			if ui.Button(c, "Save title").Clicked() {
-				if err := u.app.SetTitle(ctx, t.ID, u.draftTitle); err != nil {
-					u.app.Status = err.Error()
+
+			ui.Row(c).Gap(6).Children(func() {
+				title := ui.TextInputBase(c, &u.draftTitle).FontSize(20).Bold().Grow(1)
+				if title.Changed() {
+					u.scheduleTitleSave(t.ID, u.draftTitle)
 				}
-			}
-			ui.Field(c, "Due", func() {
-				ui.Row(c).Gap(8).Children(func() {
-					ui.DateInput(c, &u.due)
-					ui.TimeInput(c, &u.due)
+				title.OnSubmit(func() {
+					if u.titleTimer != nil {
+						u.titleTimer.Stop()
+					}
+					u.saveTitleNow(t.ID, u.draftTitle)
+				})
+				more := ui.Button(c, "⋯").Width(28)
+				if more.Clicked() {
+					u.menuOpen = !u.menuOpen
+				}
+				ui.Popover(c, more, &u.menuOpen, func() {
+					ui.Column(c).Padding(6).Gap(2).Children(func() {
+						if ui.Button(c, u.t("app.test_reminder")).Clicked() {
+							u.menuOpen = false
+							if err := u.app.TestReminder(ctx, t.ID); err != nil {
+								u.fail(err)
+							} else {
+								u.app.Status = "status.test_sent"
+							}
+						}
+						if ui.Button(c, u.t("app.delete_task")).Clicked() {
+							u.menuOpen = false
+							u.confirmDelete = true
+						}
+					})
 				})
 			})
-			if ui.Button(c, "Save due date").Clicked() {
-				if err := u.app.SetDue(ctx, t.ID, u.due); err != nil {
-					u.app.Status = err.Error()
+
+			ui.Text(c, u.t("app.due")).FontSize(11).TextColor(c.Theme().TextMuted)
+			changed := ui.DateInput(c, &u.due).Changed()
+			changed = ui.TimeInput(c, &u.due).Changed() || changed
+			if changed {
+				u.saveDue(t.ID)
+			}
+
+			on := u.reminderOn
+			if ui.Checkbox(c, &on, u.t("app.reminder")).Changed() {
+				u.setReminder(t.ID, on)
+			}
+			if u.reminderOn {
+				rchanged := ui.DateInput(c, &u.reminderAt).Changed()
+				rchanged = ui.TimeInput(c, &u.reminderAt).Changed() || rchanged
+				if rchanged {
+					u.saveReminder(t.ID)
 				}
 			}
 
 			ui.Divider(c)
-			ui.Text(c, "Reminder").Bold()
-			if r := u.app.ReminderFor(t.ID); r != nil {
-				ui.Text(c, "Scheduled for "+time.UnixMicro(r.FireAt).Format("Jan 2 15:04")).TextColor(c.Theme().TextMuted)
-				if ui.Button(c, "Clear reminder").Clicked() {
-					if err := u.app.ClearReminder(ctx, t.ID); err != nil {
-						u.app.Status = err.Error()
-					}
-					u.draftFor = ""
-				}
-			} else {
-				ui.Text(c, "No reminder scheduled.").TextColor(c.Theme().TextMuted)
+			ui.Text(c, "+ "+u.t("app.add_subtask")).FontSize(12).TextColor(c.Theme().Accent).OnClick(func() {
+				u.subtaskOpen = !u.subtaskOpen
+			})
+			if u.subtaskOpen {
+				in := ui.TextInput(c, &u.newChild).Height(28).AlignSelf(ui.Stretch)
+				in.OnSubmit(func() { u.addSubtask(t.ID) })
 			}
-			ui.Field(c, "Remind at", func() {
-				ui.Row(c).Gap(8).Children(func() {
-					ui.DateInput(c, &u.reminderAt)
-					ui.TimeInput(c, &u.reminderAt)
-				})
-			})
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.PrimaryButton(c, "Set reminder").Clicked() {
-					if err := u.app.SetReminder(ctx, t.ID, u.reminderAt); err != nil {
-						u.app.Status = err.Error()
-					}
-					u.draftFor = ""
-				}
-				if ui.Button(c, "Test (5s)").Clicked() {
-					if err := u.app.TestReminder(ctx, t.ID); err != nil {
-						u.app.Status = err.Error()
-					} else {
-						u.app.Status = "Test notification in 5 seconds"
-					}
-				}
-			})
-
-			ui.Divider(c)
-			ui.Text(c, "Add a subtask").Bold()
-			ui.Row(c).Gap(8).Children(func() {
-				ui.TextInput(c, &u.newChild).Grow(1)
-				if ui.Button(c, "Add").Clicked() && u.newChild != "" {
-					if _, err := u.app.AddTodo(ctx, u.newChild, t.ID); err != nil {
-						u.app.Status = err.Error()
-					} else {
-						u.newChild = ""
+			if u.confirmDelete {
+				ui.Text(c, u.t("app.confirm_delete")).FontSize(12)
+				ui.Row(c).Gap(6).Children(func() {
+					if ui.Button(c, u.t("app.delete_task")).Clicked() {
+						u.confirmDelete = false
+						if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+							u.fail(err)
+						}
 						u.draftFor = ""
 					}
-				}
-			})
-			if ui.Button(c, "Delete todo").Clicked() {
-				if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-					u.app.Status = err.Error()
-				}
-				u.draftFor = ""
-				return
+					if ui.Button(c, u.t("app.cancel")).Clicked() {
+						u.confirmDelete = false
+					}
+				})
 			}
 
 			ui.Divider(c)
-			ui.Text(c, fmt.Sprintf("Comments (%d)", len(u.app.Comments))).Bold()
+			ui.Text(c, fmt.Sprintf("%s (%d)", u.t("app.comments"), len(u.app.Comments))).Bold()
+			if len(u.app.Comments) == 0 {
+				ui.Text(c, u.t("app.no_comments")).FontSize(12).TextColor(c.Theme().TextMuted)
+			}
 			for _, cm := range u.app.Comments {
-				ui.Column(c).Padding(8).Gap(4).Background(c.Theme().Surface).Radius(8).Children(func() {
-					ui.Text(c, time.UnixMicro(cm.CreatedAt).Format("Jan 2 15:04")).FontSize(11).TextColor(c.Theme().TextMuted)
-					markdown.View(c, cm.BodyMD, &u.md)
-					if ui.Button(c, "Delete").Clicked() {
+				card := ui.Column(c).AlignSelf(ui.Stretch).Padding(8).Gap(4).Background(c.Theme().Surface).Radius(8)
+				card.ContextMenu(func(m *ui.Menu) {
+					if m.Item(u.t("app.delete_comment")).Chosen() {
 						if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
-							u.app.Status = err.Error()
+							u.fail(err)
 						}
 					}
 				})
+				card.Children(func() {
+					ui.Text(c, i18n.Date(u.app.Language, time.UnixMicro(cm.CreatedAt))).FontSize(10).TextColor(c.Theme().TextMuted)
+					markdown.View(c, cm.BodyMD, &u.md)
+				})
 			}
-			ui.Text(c, "New comment").Bold()
-			ui.Row(c).Gap(8).Children(func() {
-				if ui.Button(c, "Add image").Clicked() {
-					u.pickImage()
+
+			richtext.Editor(c, u.doc, richtext.EditorOptions{
+				Placeholder: u.t("app.comment_hint"),
+			}).MinHeight(100).AlignSelf(ui.Stretch)
+			ui.Row(c).Gap(6).Children(func() {
+				image := ui.Button(c, u.t("app.image"))
+				if image.Clicked() {
+					u.imageMenuOpen = !u.imageMenuOpen
 				}
-				if ui.Button(c, "Paste image").Clicked() {
-					u.pasteImage()
+				ui.Popover(c, image, &u.imageMenuOpen, func() {
+					ui.Column(c).Padding(6).Gap(2).Children(func() {
+						if ui.Button(c, u.t("app.choose_image")).Clicked() {
+							u.imageMenuOpen = false
+							u.pickImage()
+						}
+						if ui.Button(c, u.t("app.paste_image")).Clicked() {
+							u.imageMenuOpen = false
+							u.pasteImage()
+						}
+					})
+				})
+				ui.Spacer(c)
+				if ui.Button(c, u.t("app.send")).Clicked() {
+					u.submitComment(t.ID)
 				}
 			})
-			richtext.Editor(c, u.doc, richtext.EditorOptions{
-				Placeholder: "Write a comment…",
-			}).MinHeight(120)
-			if ui.PrimaryButton(c, "Add comment").Clicked() {
-				body := u.doc.Text().Markdown()
-				if err := u.app.AddComment(ctx, t.ID, body); err != nil {
-					u.app.Status = err.Error()
-				} else {
-					u.doc = richtext.NewDocument(richtext.NewText(""))
-				}
+			if s := u.statusText(); s != "" {
+				ui.Text(c, s).FontSize(11).TextColor(c.Theme().TextMuted)
 			}
 		})
 	})
@@ -435,6 +621,8 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		mygo.App.SetLocale(i18n.LocaleTag(a.Language))
+
 		atts, err := attachments.New(st, filepath.Join(dir, "blobs"))
 		if err != nil {
 			log.Fatal(err)
