@@ -30,6 +30,11 @@ func previewUI(t *testing.T) *uiApp {
 		t.Fatal(err)
 	}
 	u := &uiApp{app: a, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+	for _, name := range []string{"产品发布", "个人"} {
+		if err := a.AddProject(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	a.OpenView(ctx, app.ViewToday)
 	titles := []string{
 		"完成设置面板的信息架构",
@@ -55,6 +60,23 @@ func previewUI(t *testing.T) *uiApp {
 		}
 	}
 	if err := a.AddComment(ctx, first, "参考了 Arc 和 Things 的设置结构，左侧分类、右侧单页滚动。"); err != nil {
+		t.Fatal(err)
+	}
+	overdue, err := a.AddTodo(ctx, "整理上周的会议记录", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDue(ctx, overdue, time.Now().Add(-26*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	finished, err := a.AddTodo(ctx, "确认这版配色", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDue(ctx, finished, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetDone(ctx, finished, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.SelectTodo(ctx, first); err != nil {
@@ -124,6 +146,16 @@ func TestPreview(t *testing.T) {
 	styleTester(sd)
 	savePreview(t, sd, "/tmp/mallowen-settings-data.png")
 
+	u.settingsSection = "notifications"
+	sn := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(sn)
+	savePreview(t, sn, "/tmp/mallowen-settings-notifications.png")
+
+	u.settingsSection = "behavior"
+	sb := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(sb)
+	savePreview(t, sb, "/tmp/mallowen-settings-behavior.png")
+
 	if err := u.app.Search(context.Background(), "设置"); err != nil {
 		t.Fatal(err)
 	}
@@ -131,4 +163,19 @@ func TestPreview(t *testing.T) {
 	stt := ui.NewTester(u.previewView, 1340, 840)
 	styleTester(stt)
 	savePreview(t, stt, "/tmp/mallowen-search.png")
+
+	ctx := context.Background()
+	est, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "empty.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer est.Close()
+	ea, err := app.New(ctx, est, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	eu := &uiApp{app: ea, bits: map[string]*ui.Bitmap{}}
+	et := ui.NewTester(eu.previewView, 1340, 840)
+	styleTester(et)
+	savePreview(t, et, "/tmp/mallowen-empty.png")
 }

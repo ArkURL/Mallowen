@@ -279,7 +279,7 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	case ViewToday:
 		due = endOfDay(now).UnixMicro()
 	case ViewUpcoming:
-		due = endOfDay(now).AddDate(0, 0, 1).Add(-15 * time.Hour).UnixMicro()
+		due = endOfDay(now).AddDate(0, 0, 1).UnixMicro()
 	}
 	if due != 0 {
 		if err := a.store.UpdateTodo(ctx, t.ID, "due_at", due); err != nil {

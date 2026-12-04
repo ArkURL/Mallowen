@@ -289,6 +289,19 @@
   .meta-pill.warn .icon { color: var(--amber); }
   .meta-pill.rose .icon { color: var(--rose); }
   .section-title { margin: 19px 0 8px; color: var(--muted); font-size: 9.5px; font-weight: 650; letter-spacing: .11em; text-transform: uppercase; }
+  .inspector-tools { display: flex; gap: 2px; }
+  .schedule-title { display: flex; align-items: center; justify-content: space-between; }
+  .schedule-clear { color: var(--muted); font-size: 9.5px; font-weight: 400; letter-spacing: 0; text-transform: none; }
+  .schedule { display: flex; flex-direction: column; gap: 6px; margin-bottom: 2px; }
+  .schedule-row { display: flex; align-items: center; gap: 6px; }
+  .schedule-row > .icon { width: 13px; height: 13px; color: var(--muted); flex: none; }
+  .field-mock {
+    flex: 1; height: 30px; display: flex; align-items: center; padding: 0 9px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+    color: var(--text-2); font-size: 10.5px;
+  }
+  .schedule-row .switch { flex: none; }
+
   .note { color: var(--text-2); font-size: 12.2px; line-height: 1.7; }
   .note strong { color: var(--text); font-weight: 600; }
   .comment { display: flex; gap: 9px; padding: 10px 0; border-top: 1px solid var(--line); }
@@ -574,34 +587,43 @@
       </main>
 
       <aside class="inspector">
-        <div class="inspector-head"><span class="inspector-label">任务详情</span><button class="icon-btn" aria-label="关闭"><svg class="icon" style="width:13px;height:13px"><use href="#i-close"/></svg></button></div>
+        <div class="inspector-head">
+          <span class="inspector-label">任务详情</span>
+          <div class="inspector-tools">
+            <button class="icon-btn" aria-label="更多"><svg class="icon" style="width:13px;height:13px"><use href="#i-more"/></svg></button>
+            <button class="icon-btn" aria-label="关闭"><svg class="icon" style="width:13px;height:13px"><use href="#i-close"/></svg></button>
+          </div>
+        </div>
         <div class="inspector-scroll">
           <h2>完成设置面板的信息架构</h2>
-          <div class="meta-grid">
-            <span class="meta-pill"><svg class="icon"><use href="#i-calendar"/></svg>今天 15:00</span>
-            <span class="meta-pill"><svg class="icon"><use href="#i-bell"/></svg>提前 10 分钟</span>
-            <span class="meta-pill warn"><svg class="icon"><use href="#i-flag"/></svg>中优先级</span>
+          <div class="section-title schedule-title">
+            <span>日程</span>
+            <span class="schedule-clear">清除日期</span>
           </div>
-          <div class="section-title">备注</div>
-          <div class="note">设置面板需要在不打断当前任务的情况下打开。优先把<strong>语言、主题、提醒</strong>放在第一屏，其余项按使用频率排列。</div>
-          <div class="section-title">子任务 <span class="muted" style="font-weight:400">2 / 3</span></div>
-          <div class="task-row" style="padding-left:0;padding-right:0">
-            <button class="check" aria-label="完成任务"></button>
-            <div><div class="task-title">整理常规设置项</div></div>
+          <div class="schedule">
+            <div class="schedule-row">
+              <svg class="icon"><use href="#i-calendar"/></svg>
+              <div class="field-mock">2026年12月4日</div>
+              <div class="field-mock">15:00</div>
+            </div>
+            <div class="schedule-row">
+              <svg class="icon"><use href="#i-bell"/></svg>
+              <div class="field-mock">2026年12月4日</div>
+              <div class="field-mock">14:50</div>
+              <button class="switch on" aria-label="启用提醒"><i></i></button>
+            </div>
           </div>
-          <div class="task-row" style="padding-left:0;padding-right:0">
-            <button class="check" aria-label="完成任务"></button>
-            <div><div class="task-title">确定语言与日期格式</div></div>
-          </div>
-          <div class="section-title">评论 <span class="muted" style="font-weight:400">3</span></div>
-          <div class="comment">
-            <div class="avatar-sm">LY</div>
-            <div><div class="comment-meta"><b>林言</b> · 14:20</div><div class="comment-body">参考了 Arc 和 Things 的设置结构，左侧分类、右侧单页滚动，应该会比弹窗更稳。</div></div>
-          </div>
-          <div class="comment">
-            <div class="avatar-sm">M</div>
+          <div class="add-subtask" style="margin-left:0;padding-left:0"><svg class="icon-sm"><use href="#i-plus"/></svg><span>添加子任务</span></div>
+          <div class="section-title">评论 <span class="muted" style="font-weight:400">2</span></div>
+          <div class="comment" style="border-top:0">
             <div>
-              <div class="comment-meta"><b>Mallowen</b> · 14:26</div>
+              <div class="comment-meta">今天 14:20</div>
+              <div class="comment-body">参考了 Arc 和 Things 的设置结构，左侧分类、右侧单页滚动，应该会比弹窗更稳。</div>
+            </div>
+          </div>
+          <div class="comment">
+            <div>
+              <div class="comment-meta">今天 14:26</div>
               <div class="comment-body">深色模式的强调色已经压到低饱和，看看这版是否更耐看。</div>
               <div class="attachment">
                 <svg viewBox="0 0 220 100" preserveAspectRatio="none"><path d="M0 78 C30 72 38 40 66 44 S104 70 126 52 S164 20 190 30 S210 42 220 38 V100 H0Z" fill="var(--accent-soft)"/><path d="M0 86 C34 80 44 54 70 58 S108 80 130 66 S168 40 194 48 S214 58 220 54" fill="none" stroke="var(--accent)" stroke-width="1.4" opacity=".55"/></svg>
@@ -610,6 +632,7 @@
             </div>
           </div>
         </div>
+
         <div class="composer">
           <textarea placeholder="写评论… 可直接粘贴图片" aria-label="写评论"></textarea>
           <div class="composer-toolbar">
@@ -644,10 +667,6 @@
             <div class="setting-row">
               <div><div class="setting-label">语言</div><div class="setting-desc">界面语言，默认中文。</div></div>
               <div class="segmented"><button class="active">中文</button><button>English</button><button>跟随系统</button></div>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">一周开始于</div><div class="setting-desc">影响日期选择器和今天视图。</div></div>
-              <div class="segmented"><button class="active">周一</button><button>周日</button></div>
             </div>
             <div class="setting-row">
               <div><div class="setting-label">日期格式</div></div>
@@ -698,10 +717,6 @@
               <div><div class="setting-label">显示项目颜色</div><div class="setting-desc">用颜色点区分项目。</div></div>
               <button class="switch on" aria-label="显示项目颜色"><i></i></button>
             </div>
-            <div class="setting-row">
-              <div><div class="setting-label">减少动效</div><div class="setting-desc">关闭列表和面板的过渡动画。</div></div>
-              <button class="switch" aria-label="减少动效"><i></i></button>
-            </div>
           </div>
         </div>
 
@@ -717,14 +732,6 @@
               <div><div class="setting-label">默认提前量</div><div class="setting-desc">新建带时间的任务时使用。</div></div>
               <select><option>提前 10 分钟</option><option>准时</option><option>提前 1 小时</option><option>提前 1 天</option></select>
             </div>
-            <div class="setting-row">
-              <div><div class="setting-label">声音</div><div class="setting-desc">提醒时播放系统提示音。</div></div>
-              <button class="switch on" aria-label="提醒声音"><i></i></button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">免打扰时段</div><div class="setting-desc">这段时间内不发送通知。</div></div>
-              <div style="display:flex;align-items:center;gap:6px"><select><option>22:00</option><option>23:00</option></select><span class="muted">至</span><select><option>08:00</option><option>09:00</option></select></div>
-            </div>
           </div>
           <div class="group">
             <div class="group-title">邮件提醒</div>
@@ -736,31 +743,16 @@
         </div>
 
         <div class="settings-panel" data-panel="behavior" hidden>
-          <div class="settings-header"><h2>行为</h2><p>完成任务、删除和归档的默认动作。</p></div>
+          <div class="settings-header"><h2>行为</h2><p>删除确认与已完成任务的显示。</p></div>
           <div class="group">
             <div class="group-title">任务</div>
-            <div class="setting-row">
-              <div><div class="setting-label">完成任务后</div><div class="setting-desc">完成后任务留在列表还是移入已完成。</div></div>
-              <div class="segmented"><button class="active">移到已完成</button><button>留在列表</button></div>
-            </div>
             <div class="setting-row">
               <div><div class="setting-label">删除前确认</div><div class="setting-desc">避免误删，尤其是包含子任务的项目。</div></div>
               <button class="switch on" aria-label="删除前确认"><i></i></button>
             </div>
             <div class="setting-row">
-              <div><div class="setting-label">自动归档已完成</div></div>
-              <select><option>30 天后</option><option>7 天后</option><option>从不</option></select>
-            </div>
-          </div>
-          <div class="group">
-            <div class="group-title">显示</div>
-            <div class="setting-row">
               <div><div class="setting-label">显示已完成任务</div><div class="setting-desc">在项目列表中显示已完成项。</div></div>
               <button class="switch" aria-label="显示已完成任务"><i></i></button>
-            </div>
-            <div class="setting-row">
-              <div><div class="setting-label">默认优先级</div></div>
-              <select><option>无</option><option>低</option><option>中</option><option>高</option></select>
             </div>
           </div>
         </div>
@@ -804,13 +796,6 @@
             <div class="setting-row">
               <div><div class="setting-label">备份</div><div class="setting-desc">手动创建一个可恢复的本地快照。</div></div>
               <button class="btn primary">立即备份</button>
-            </div>
-          </div>
-          <div class="group">
-            <div class="group-title">危险区域</div>
-            <div class="setting-row">
-              <div><div class="setting-label danger-text">重置所有数据</div><div class="setting-desc">删除项目、任务、评论和附件，无法撤销。</div></div>
-              <button class="btn danger">重置…</button>
             </div>
           </div>
         </div>
