@@ -39,11 +39,16 @@ type uiApp struct {
 	list        ui.ListState
 	md          markdown.Options
 	win         *mygo.Window
+	shell       *sidebar.Shell
 	closer      io.Closer
 	settingsWin *mygo.Window
 
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
+
+	search        string
+	focusSearch   bool
+	focusQuickAdd bool
 
 	newProject      string
 	newProjectOpen  bool
@@ -63,6 +68,14 @@ type uiApp struct {
 
 	doc    *richtext.Document
 	docFor string
+}
+
+// panelColor is the quiet fill behind the sidebar and the detail panel.
+func (u *uiApp) panelColor(c *ui.Context) ui.Color {
+	if c.Theme().Dark {
+		return ui.Hex("#1a1b17")
+	}
+	return ui.Hex("#f0eee8")
 }
 
 func (u *uiApp) palette(c *ui.Context) *ui.Theme {
@@ -388,6 +401,7 @@ func (u *uiApp) navItem(c *ui.Context, view app.ViewMode, icon func() *ui.SVG, l
 		if err := u.app.OpenView(context.Background(), view); err != nil {
 			u.fail(err)
 		}
+		u.search = ""
 		u.draftFor = ""
 	})
 }
@@ -429,8 +443,9 @@ func (u *uiApp) iconButton(c *ui.Context, icon func() *ui.SVG, label string) ui.
 }
 
 func (u *uiApp) left(c *ui.Context) {
+	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 12, 12, 12).Gap(4).Children(func() {
+	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(top, 12, 12, 12).Gap(4).Children(func() {
 		ui.Row(c).Gap(9).Padding(0, 6, 10, 6).Children(func() {
 			mark := ui.Column(c).Width(28).Height(28).Center().Radius(8).Background(c.Theme().Accent)
 			mark.Children(func() {
@@ -441,12 +456,17 @@ func (u *uiApp) left(c *ui.Context) {
 				ui.Text(c, "LOCAL-FIRST").FontSize(8.5).TextColor(c.Theme().TextMuted)
 			})
 		})
-		search := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 9).Gap(8).Radius(8).Background(c.Theme().Surface)
-		search.Children(func() {
-			components.Icon(c, lucide.Search).Size(13, 13).TextColor(c.Theme().TextMuted)
-			ui.Text(c, u.t("app.search")).FontSize(11.5).TextColor(c.Theme().TextMuted)
-		})
-		search.Padding(0, 9)
+		field := ui.SearchField(c, &u.search).AlignSelf(ui.Stretch).Height(30).Label(u.t("app.search")).Placeholder(u.t("app.search"))
+		if u.focusSearch {
+			field.AutoFocus()
+			u.focusSearch = false
+		}
+		if field.Changed() {
+			if err := u.app.Search(ctx, u.search); err != nil {
+				u.fail(err)
+			}
+			u.draftFor = ""
+		}
 
 		ui.Column(c).Gap(2).Padding(8, 0, 0, 0).Children(func() {
 			u.navItem(c, app.ViewToday, lucide.CalendarDays, u.t("app.today"), u.app.Count(app.ViewToday))
@@ -508,6 +528,7 @@ func (u *uiApp) left(c *ui.Context) {
 				if err := u.app.SelectProject(context.Background(), p.ID); err != nil {
 					u.fail(err)
 				}
+				u.search = ""
 				u.draftFor = ""
 			})
 		}
@@ -541,6 +562,8 @@ func (u *uiApp) viewTitle() string {
 		return u.t("app.upcoming")
 	case app.ViewInbox:
 		return u.t("app.inbox")
+	case app.ViewSearch:
+		return u.t("app.search_title")
 	default:
 		if p := u.app.Project(u.app.SelectedProject); p != nil {
 			return p.Name
@@ -557,12 +580,75 @@ func (u *uiApp) viewSub() string {
 		return u.t("app.upcoming_sub")
 	case app.ViewInbox:
 		return u.t("app.inbox_sub")
+	case app.ViewSearch:
+		return u.tf("app.search_sub", u.app.SearchResults(), u.app.SearchQuery)
 	default:
 		return u.t("app.project_sub")
 	}
 }
 
+func (u *uiApp) bindShortcuts(c *ui.Context) {
+	ctx := context.Background()
+	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() {
+		u.focusSearch = true
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
+		u.focusQuickAdd = true
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
+		u.openSettings()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
+		if u.shell != nil {
+			u.shell.SetLeftExpanded(!u.shell.LeftExpanded())
+		}
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, func() {
+		t := u.app.Todo(u.app.SelectedTodo)
+		if t == nil {
+			return
+		}
+		if err := u.app.SetDone(ctx, t.ID, !t.Done()); err != nil {
+			u.fail(err)
+		}
+		u.draftFor = ""
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBackspace, func() {
+		t := u.app.Todo(u.app.SelectedTodo)
+		if t == nil {
+			return
+		}
+		if u.app.Settings.ConfirmDelete {
+			u.confirmDelete = true
+			u.draftFor = ""
+			return
+		}
+		if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+			u.fail(err)
+		}
+		u.draftFor = ""
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
+		t := u.app.Todo(u.app.SelectedTodo)
+		if t == nil {
+			return
+		}
+		if u.app.ReminderFor(t.ID) != nil {
+			if err := u.app.ClearReminder(ctx, t.ID); err != nil {
+				u.fail(err)
+			}
+			u.draftFor = ""
+			return
+		}
+		if err := u.app.SetReminder(ctx, t.ID, u.reminderAt); err != nil {
+			u.fail(err)
+		}
+		u.draftFor = ""
+	})
+}
+
 func (u *uiApp) content(c *ui.Context) {
+	u.bindShortcuts(c)
 	top := sidebar.HeaderHeight(c) + 12
 	ui.Column(c).Fill().Padding(top, 24, 0, 24).Gap(12).Children(func() {
 		header := ui.Row(c).AlignSelf(ui.Stretch).Gap(12)
@@ -572,33 +658,38 @@ func (u *uiApp) content(c *ui.Context) {
 				ui.Text(c, u.viewTitle()).FontSize(26).Bold()
 				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
 			})
-			ui.Spacer(c)
-			u.iconButton(c, lucide.Search, u.t("app.search"))
 		})
-		summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
-		summary.Children(func() {
-			ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(c.Theme().Surface).Children(func() {
-				ui.Text(c, u.tf("app.open_count", u.openCount())).FontSize(10).TextColor(c.Theme().TextMuted)
-			})
-			if n := u.overdueCount(); n > 0 {
-				ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(ui.Hex("#a96f1c").Alpha(0.12)).Children(func() {
-					ui.Text(c, u.tf("app.overdue_count", n)).FontSize(10).TextColor(ui.Hex("#a96f1c"))
+		if u.app.View != app.ViewSearch {
+			summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
+			summary.Children(func() {
+				ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(c.Theme().Surface).Children(func() {
+					ui.Text(c, u.tf("app.open_count", u.openCount())).FontSize(10).TextColor(c.Theme().TextMuted)
 				})
-			}
-		})
-		quick := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(0, 12).Gap(10).Radius(11).Border(1, c.Theme().Border).Background(c.Theme().Surface)
-		quick.Children(func() {
-			plus := ui.Column(c).Width(22).Height(22).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
-			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
-			if u.newTodo == "" {
-				ui.Text(c, u.t("app.add_task_hint")).FontSize(12).TextColor(c.Theme().TextMuted)
-			}
-			in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1)
-			in.OnSubmit(u.addRootTodo)
-			ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
-		})
+				if n := u.overdueCount(); n > 0 {
+					ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(ui.Hex("#a96f1c").Alpha(0.12)).Children(func() {
+						ui.Text(c, u.tf("app.overdue_count", n)).FontSize(10).TextColor(ui.Hex("#a96f1c"))
+					})
+				}
+			})
+			quick := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(0, 12).Gap(10).Radius(11).Border(1, c.Theme().Border).Background(c.Theme().Surface)
+			quick.Children(func() {
+				plus := ui.Column(c).Width(22).Height(22).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
+				plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
+				in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1).Placeholder(u.t("app.add_task_hint"))
+				if u.focusQuickAdd {
+					in.AutoFocus()
+					u.focusQuickAdd = false
+				}
+				in.OnSubmit(u.addRootTodo)
+				ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
+			})
+		}
 		if len(u.app.Todos) == 0 {
-			ui.Text(c, u.t("app.no_tasks")).TextColor(c.Theme().TextMuted).Padding(12)
+			empty := u.t("app.no_tasks")
+			if u.app.View == app.ViewSearch {
+				empty = u.t("app.no_matches")
+			}
+			ui.Text(c, empty).TextColor(c.Theme().TextMuted).Padding(12)
 			return
 		}
 		if u.app.View.Flat() {
@@ -715,120 +806,163 @@ func (u *uiApp) detail(c *ui.Context) {
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
 	t := u.app.Todo(u.app.SelectedTodo)
-	ui.Scroll(c).Fill().Children(func() {
-		ui.Column(c).Padding(top, 16, 16, 16).Gap(10).Children(func() {
-			if t == nil {
-				ui.Text(c, u.t("app.select_task")).TextColor(c.Theme().TextMuted)
-				return
-			}
 
-			ui.Row(c).Gap(6).Children(func() {
-				title := ui.TextInputBase(c, &u.draftTitle).FontSize(20).Bold().Grow(1)
-				if title.Changed() {
-					u.scheduleTitleSave(t.ID, u.draftTitle)
+	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(top, 18, 18, 14).Gap(12).Children(func() {
+		ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+			ui.Text(c, u.t("app.inspector")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+			ui.Spacer(c)
+			if u.iconButton(c, lucide.X, u.t("app.close")).Clicked() {
+				if err := u.app.ClearSelection(ctx); err != nil {
+					u.fail(err)
 				}
-				title.OnSubmit(func() {
-					if u.titleTimer != nil {
-						u.titleTimer.Stop()
+				u.draftFor = ""
+			}
+		})
+		if t == nil {
+			ui.Text(c, u.t("app.select_task")).FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Spacer(c)
+			return
+		}
+
+		ui.Scroll(c).Grow(1).Children(func() {
+			ui.Column(c).Gap(12).Children(func() {
+				ui.Row(c).Gap(4).AlignSelf(ui.Stretch).Children(func() {
+					title := ui.TextInputBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1)
+					if title.Changed() {
+						u.scheduleTitleSave(t.ID, u.draftTitle)
 					}
-					u.saveTitleNow(t.ID, u.draftTitle)
-				})
-				more := u.iconButton(c, lucide.Ellipsis, u.t("app.more"))
-				if more.Clicked() {
-					u.menuOpen = !u.menuOpen
-				}
-				ui.Popover(c, more, &u.menuOpen, func() {
-					ui.Column(c).Padding(6).Gap(2).Children(func() {
-						if ui.Button(c, u.t("app.test_reminder")).Clicked() {
-							u.menuOpen = false
-							if err := u.app.TestReminder(ctx, t.ID); err != nil {
-								u.fail(err)
-							} else {
-								u.app.Status = "status.test_sent"
-							}
+					title.OnSubmit(func() {
+						if u.titleTimer != nil {
+							u.titleTimer.Stop()
 						}
-						if ui.Button(c, u.t("app.delete_task")).Clicked() {
-							u.menuOpen = false
-							if u.app.Settings.ConfirmDelete {
-								u.confirmDelete = true
-							} else {
-								if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+						u.saveTitleNow(t.ID, u.draftTitle)
+					})
+					more := u.iconButton(c, lucide.Ellipsis, u.t("app.more"))
+					if more.Clicked() {
+						u.menuOpen = !u.menuOpen
+					}
+					ui.Popover(c, more, &u.menuOpen, func() {
+						ui.Column(c).Padding(6).Gap(2).Children(func() {
+							if ui.Button(c, u.t("app.test_reminder")).Clicked() {
+								u.menuOpen = false
+								if err := u.app.TestReminder(ctx, t.ID); err != nil {
 									u.fail(err)
+								} else {
+									u.app.Status = "status.test_sent"
 								}
-								u.draftFor = ""
 							}
+							if ui.Button(c, u.t("app.delete_task")).Clicked() {
+								u.menuOpen = false
+								if u.app.Settings.ConfirmDelete {
+									u.confirmDelete = true
+								} else {
+									if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+										u.fail(err)
+									}
+									u.draftFor = ""
+								}
+							}
+						})
+					})
+				})
+
+				ui.Row(c).Gap(5).AlignSelf(ui.Stretch).Children(func() {
+					if t.DueAt > 0 {
+						u.chip(c, lucide.Calendar, u.date(time.UnixMicro(t.DueAt)), false)
+					}
+					if r := u.app.ReminderFor(t.ID); r != nil {
+						u.chip(c, lucide.Bell, u.date(time.UnixMicro(r.FireAt)), true)
+					}
+					if len(u.app.Comments) > 0 {
+						u.chip(c, lucide.MessageCircle, fmt.Sprint(len(u.app.Comments)), false)
+					}
+				})
+
+				ui.Divider(c)
+				ui.Text(c, u.t("app.schedule")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+				ui.Column(c).Gap(5).AlignSelf(ui.Stretch).Children(func() {
+					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+						components.Icon(c, lucide.CalendarDays).Size(13, 13).TextColor(c.Theme().TextMuted)
+						date := ui.DateInput(c, &u.due).Grow(1)
+						timeInput := ui.TimeInput(c, &u.due).Grow(1)
+						if date.Changed() || timeInput.Changed() {
+							u.saveDue(t.ID)
+						}
+					})
+					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+						components.Icon(c, lucide.Bell).Size(13, 13).TextColor(c.Theme().TextMuted)
+						on := u.reminderOn
+						if ui.Checkbox(c, &on, "").Changed() {
+							u.setReminder(t.ID, on)
+						}
+						if u.reminderOn {
+							date := ui.DateInput(c, &u.reminderAt).Grow(1)
+							timeInput := ui.TimeInput(c, &u.reminderAt).Grow(1)
+							if date.Changed() || timeInput.Changed() {
+								u.saveReminder(t.ID)
+							}
+						} else {
+							ui.Text(c, u.t("app.no_reminder")).FontSize(11).TextColor(c.Theme().TextMuted)
 						}
 					})
 				})
-			})
 
-			ui.Text(c, u.t("app.due")).FontSize(11).TextColor(c.Theme().TextMuted)
-			ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-				date := ui.DateInput(c, &u.due).Grow(1)
-				timeInput := ui.TimeInput(c, &u.due).Grow(1)
-				if date.Changed() || timeInput.Changed() {
-					u.saveDue(t.ID)
+				add := ui.Row(c).Gap(5).AlignSelf(ui.Start)
+				add.Children(func() {
+					components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent)
+					ui.Text(c, u.t("app.add_subtask")).FontSize(11.5).TextColor(c.Theme().Accent)
+				})
+				add.OnClick(func() { u.subtaskOpen = !u.subtaskOpen })
+				if u.subtaskOpen {
+					in := ui.TextInput(c, &u.newChild).Height(28).AlignSelf(ui.Stretch)
+					in.OnSubmit(func() { u.addSubtask(t.ID) })
+				}
+				if u.confirmDelete {
+					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+						ui.Text(c, u.t("app.confirm_delete")).FontSize(11).Grow(1)
+						if ui.Button(c, u.t("app.delete_task")).Clicked() {
+							u.confirmDelete = false
+							if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+								u.fail(err)
+							}
+							u.draftFor = ""
+						}
+						if ui.Button(c, u.t("app.cancel")).Clicked() {
+							u.confirmDelete = false
+						}
+					})
+				}
+
+				ui.Divider(c)
+				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+					ui.Text(c, u.t("app.comments")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+					ui.Spacer(c)
+					ui.Text(c, fmt.Sprint(len(u.app.Comments))).FontSize(9.5).TextColor(c.Theme().TextMuted)
+				})
+				if len(u.app.Comments) == 0 {
+					ui.Text(c, u.t("app.no_comments")).FontSize(11).TextColor(c.Theme().TextMuted)
+				}
+				for _, cm := range u.app.Comments {
+					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Background(c.Theme().Surface).Radius(8).Border(1, c.Theme().Border)
+					card.ContextMenu(func(m *ui.Menu) {
+						if m.Item(u.t("app.delete_comment")).Chosen() {
+							if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
+								u.fail(err)
+							}
+						}
+					})
+					card.Children(func() {
+						ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(9.5).TextColor(c.Theme().TextMuted)
+						markdown.View(c, cm.BodyMD, &u.md)
+					})
+				}
+				if s := u.statusText(); s != "" {
+					ui.Text(c, s).FontSize(10.5).TextColor(c.Theme().TextMuted)
 				}
 			})
+		})
 
-			on := u.reminderOn
-			if ui.Checkbox(c, &on, u.t("app.reminder")).Changed() {
-				u.setReminder(t.ID, on)
-			}
-			if u.reminderOn {
-				ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-					date := ui.DateInput(c, &u.reminderAt).Grow(1)
-					timeInput := ui.TimeInput(c, &u.reminderAt).Grow(1)
-					if date.Changed() || timeInput.Changed() {
-						u.saveReminder(t.ID)
-					}
-				})
-			}
-
-			ui.Divider(c)
-			ui.Text(c, "+ "+u.t("app.add_subtask")).FontSize(12).TextColor(c.Theme().Accent).OnClick(func() {
-				u.subtaskOpen = !u.subtaskOpen
-			})
-			if u.subtaskOpen {
-				in := ui.TextInput(c, &u.newChild).Height(28).AlignSelf(ui.Stretch)
-				in.OnSubmit(func() { u.addSubtask(t.ID) })
-			}
-			if u.confirmDelete {
-				ui.Text(c, u.t("app.confirm_delete")).FontSize(12)
-				ui.Row(c).Gap(6).Children(func() {
-					if ui.Button(c, u.t("app.delete_task")).Clicked() {
-						u.confirmDelete = false
-						if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-							u.fail(err)
-						}
-						u.draftFor = ""
-					}
-					if ui.Button(c, u.t("app.cancel")).Clicked() {
-						u.confirmDelete = false
-					}
-				})
-			}
-
-			ui.Divider(c)
-			ui.Text(c, fmt.Sprintf("%s (%d)", u.t("app.comments"), len(u.app.Comments))).Bold()
-			if len(u.app.Comments) == 0 {
-				ui.Text(c, u.t("app.no_comments")).FontSize(12).TextColor(c.Theme().TextMuted)
-			}
-			for _, cm := range u.app.Comments {
-				card := ui.Column(c).AlignSelf(ui.Stretch).Padding(8).Gap(4).Background(c.Theme().Surface).Radius(8)
-				card.ContextMenu(func(m *ui.Menu) {
-					if m.Item(u.t("app.delete_comment")).Chosen() {
-						if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
-							u.fail(err)
-						}
-					}
-				})
-				card.Children(func() {
-					ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(10).TextColor(c.Theme().TextMuted)
-					markdown.View(c, cm.BodyMD, &u.md)
-				})
-			}
-
+		ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
 			richtext.Editor(c, u.doc, richtext.EditorOptions{
 				Placeholder: u.t("app.comment_hint"),
 				OnCommand: func(name string) bool {
@@ -837,16 +971,13 @@ func (u *uiApp) detail(c *ui.Context) {
 					}
 					return false
 				},
-			}).MinHeight(100).AlignSelf(ui.Stretch)
+			}).MinHeight(76)
 			ui.Row(c).Children(func() {
 				ui.Spacer(c)
-				if ui.Button(c, u.t("app.send")).Clicked() {
+				if ui.PrimaryButton(c, u.t("app.send")).Clicked() {
 					u.submitComment(t.ID)
 				}
 			})
-			if s := u.statusText(); s != "" {
-				ui.Text(c, s).FontSize(11).TextColor(c.Theme().TextMuted)
-			}
 		})
 	})
 }
@@ -935,6 +1066,7 @@ func main() {
 			RightMinWidth: 280,
 			RightMaxWidth: 520,
 		})
+		u.shell = shell
 		win = shell.Window()
 		u.win = win
 		u.closer = svc.OnOpen(func(todoID string) {

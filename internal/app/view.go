@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/domain"
@@ -16,9 +17,10 @@ const (
 	ViewUpcoming ViewMode = "upcoming"
 	ViewInbox    ViewMode = "inbox"
 	ViewProject  ViewMode = "project"
+	ViewSearch   ViewMode = "search"
 )
 
-func (v ViewMode) Flat() bool { return v == ViewToday || v == ViewUpcoming }
+func (v ViewMode) Flat() bool { return v == ViewToday || v == ViewUpcoming || v == ViewSearch }
 
 // endOfDay returns the last second of t's local day.
 func endOfDay(t time.Time) time.Time {
@@ -62,6 +64,22 @@ func (a *App) visible(t domain.Todo, now time.Time) bool {
 	}
 }
 
+func (a *App) applySearch(ctx context.Context) error {
+	results, err := a.store.SearchTodos(ctx, a.SearchQuery)
+	if err != nil {
+		return err
+	}
+	out := make([]domain.Todo, 0, len(results))
+	for _, t := range results {
+		if t.Status != 0 && !a.Settings.ShowCompleted {
+			continue
+		}
+		out = append(out, t)
+	}
+	a.Todos = out
+	return nil
+}
+
 func (a *App) applyView() {
 	now := time.Now()
 	out := make([]domain.Todo, 0, len(a.AllTodos))
@@ -85,10 +103,41 @@ func (a *App) applyView() {
 	a.Todos = out
 }
 
+// Search shows the todos that match query in a flat list. An empty query
+// returns to the view the search started from.
+func (a *App) Search(ctx context.Context, query string) error {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		a.SearchQuery = ""
+		if a.View == ViewSearch {
+			target := a.searchFrom
+			if target == "" {
+				target = ViewToday
+			}
+			return a.OpenView(ctx, target)
+		}
+		return nil
+	}
+	if a.View != ViewSearch {
+		a.searchFrom = a.View
+	}
+	a.View = ViewSearch
+	a.SearchQuery = q
+	a.SelectedProject = a.inboxID()
+	return a.Reload(ctx)
+}
+
+// SearchResults reports how many todos the query matched.
+func (a *App) SearchResults() int { return len(a.Todos) }
+
+// LeavingSearch reports whether the app is showing search results.
+func (a *App) LeavingSearch() bool { return a.View == ViewSearch }
+
 // OpenView switches the main list. Inbox chooses the project named Inbox, or
 // the first project of an older database.
 func (a *App) OpenView(ctx context.Context, view ViewMode) error {
 	a.View = view
+	a.SearchQuery = ""
 	a.SelectedTodo = ""
 	if view == ViewInbox || view == ViewToday || view == ViewUpcoming {
 		a.SelectedProject = a.inboxID()

@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
 
+	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/i18n"
 	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
@@ -189,6 +193,31 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 				u.saveSettings()
 			})
 		})
+		names := []string{u.t("settings.none")}
+		ids := []string{""}
+		for _, p := range u.app.Projects {
+			if p.Name == "Inbox" || p.Name == "收件箱" {
+				continue
+			}
+			names = append(names, p.Name)
+			ids = append(ids, p.ID)
+		}
+		selected := names[0]
+		for i := range ids {
+			if ids[i] == s.DefaultProject {
+				selected = names[i]
+			}
+		}
+		u.settingsRow(c, u.t("settings.default_project"), u.t("settings.default_project_desc"), func() {
+			if ui.Select(c, &selected, names).Changed() {
+				for i, name := range names {
+					if name == selected {
+						u.app.Settings.DefaultProject = ids[i]
+					}
+				}
+				u.saveSettings()
+			}
+		})
 		on := s.ShowCounts
 		u.settingsRow(c, u.t("settings.show_count"), u.t("settings.show_count_desc"), func() {
 			if ui.Switch(c, &on).Changed() {
@@ -323,7 +352,6 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 		u.shortcutRow(c, u.t("settings.shortcut_settings"), "⌘", ",")
 		u.shortcutRow(c, u.t("settings.shortcut_sidebar"), "⌘", "B")
 		u.shortcutRow(c, u.t("settings.shortcut_complete"), "⌘", "Enter")
-		u.shortcutRow(c, u.t("settings.shortcut_due"), "⌘", "D")
 		u.shortcutRow(c, u.t("settings.shortcut_reminder"), "⌘", "R")
 		u.shortcutRow(c, u.t("settings.shortcut_delete"), "⌘", "⌫")
 	})
@@ -340,16 +368,28 @@ func (u *uiApp) settingsData(c *ui.Context) {
 		})
 		u.settingsRow(c, u.t("settings.attachments"), u.t("settings.attachments_desc"), func() {
 			if ui.Button(c, u.t("settings.open_attachments")).Clicked() {
-				mygo.Shell.OpenPath(dir)
+				mygo.Shell.OpenPath(filepath.Join(dir, "blobs"))
 			}
 		})
 		u.settingsRow(c, u.t("settings.export"), u.t("settings.export_desc"), func() {
-			ui.Text(c, u.t("settings.soon")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+			ui.Row(c).Gap(6).Children(func() {
+				if ui.Button(c, "JSON").Clicked() {
+					u.exportData("json")
+				}
+				if ui.Button(c, "Markdown").Clicked() {
+					u.exportData("md")
+				}
+			})
 		})
 		u.settingsRow(c, u.t("settings.backup"), u.t("settings.backup_desc"), func() {
-			ui.Text(c, u.t("settings.soon")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+			if ui.Button(c, u.t("settings.backup_now")).Clicked() {
+				u.backupData()
+			}
 		})
 	})
+	if s := u.statusText(); s != "" {
+		ui.Text(c, s).FontSize(10.5).TextColor(c.Theme().TextMuted)
+	}
 }
 
 func (u *uiApp) settingsAbout(c *ui.Context) {
@@ -373,4 +413,60 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 			ui.Button(c, u.t("settings.open_github"))
 		})
 	})
+}
+func (u *uiApp) saveDialog(title, defaultName string, filters []mygo.FileFilter) string {
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent:      u.settingsWin,
+		Title:       title,
+		DefaultPath: defaultName,
+		Filters:     filters,
+	})
+	if err != nil {
+		u.fail(err)
+		return ""
+	}
+	return path
+}
+
+func (u *uiApp) exportData(format string) {
+	ctx := context.Background()
+	var (
+		data []byte
+		err  error
+	)
+	if format == "md" {
+		data, err = u.app.ExportMarkdown(ctx)
+	} else {
+		data, err = u.app.ExportJSON(ctx)
+	}
+	if err != nil {
+		u.fail(err)
+		return
+	}
+	name := app.DefaultExportName(format, time.Now())
+	path := u.saveDialog(u.t("settings.export"), name, nil)
+	if path == "" {
+		return
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		u.fail(err)
+		return
+	}
+	u.app.Status = "status.exported"
+}
+
+func (u *uiApp) backupData() {
+	name := "mallowen-backup-" + time.Now().Format("20060102-1504") + ".db"
+	path := u.saveDialog(u.t("settings.backup"), name, []mygo.FileFilter{{
+		Name:       "SQLite",
+		Extensions: []string{"db"},
+	}})
+	if path == "" {
+		return
+	}
+	if err := u.app.Backup(context.Background(), path); err != nil {
+		u.fail(err)
+		return
+	}
+	u.app.Status = "status.backup_created"
 }

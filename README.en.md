@@ -41,6 +41,10 @@ desktop shell. Mallowen goes the other way:
 - Chinese and English UI, Chinese by default
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
 - Today / Upcoming / Inbox smart views
+- Global search across todo titles, notes and comments
+- Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete
+- JSON and Markdown export, plus local SQLite backups
+- Default project, density, date and time formats
 - Light and dark appearance with warm paper surfaces and a jade accent
 - SQLite persistence with an append-only operation log
 

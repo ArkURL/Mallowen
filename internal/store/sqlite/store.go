@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ var ErrNotFound = errors.New("not found")
 
 type Store struct {
 	db     *mysqlite.DB
+	path   string
 	clock  *op.Clock
 	device string
 }
@@ -48,7 +50,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 			return nil, fmt.Errorf("schema: %w", err)
 		}
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, path: path}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -184,6 +186,29 @@ func scanTodos(rows mysqlite.Rows) []domain.Todo {
 	return out
 }
 
+// SearchTodos returns todos whose title or note contains query, or that have a
+// comment containing it. Matching is case-insensitive for ASCII.
+func (s *Store) SearchTodos(ctx context.Context, query string) ([]domain.Todo, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT t.id, t.project_id, t.parent_id, t.rank, t.title, t.note_md, t.status, t.priority,
+		t.due_at, t.start_at, t.completed_at, t.archived_at, t.created_at, t.updated_at
+		FROM todo t
+		WHERE t.deleted_at = 0 AND (
+			instr(lower(t.title), lower(?)) > 0 OR
+			instr(lower(t.note_md), lower(?)) > 0 OR
+			EXISTS (SELECT 1 FROM comment c WHERE c.todo_id = t.id AND c.deleted_at = 0
+				AND instr(lower(c.body_md), lower(?)) > 0)
+		)
+		ORDER BY t.due_at, t.rank`, q, q, q)
+	if err != nil {
+		return nil, err
+	}
+	return scanTodos(rows), nil
+}
+
 func (s *Store) CreateTodo(ctx context.Context, projectID, parentID, title string) (domain.Todo, error) {
 	title = strings.TrimSpace(title)
 	if title == "" {
@@ -306,6 +331,41 @@ func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 	}
 	_, err = s.db.Transaction(ctx, stmts)
 	return err
+}
+
+// ListAllComments returns every live comment, oldest first.
+func (s *Store) ListAllComments(ctx context.Context) ([]domain.Comment, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, created_at, updated_at
+		FROM comment WHERE deleted_at = 0 ORDER BY todo_id, created_at`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Comment, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Comment{
+			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]),
+			CreatedAt: asInt(r[3]), UpdatedAt: asInt(r[4]),
+		})
+	}
+	return out, nil
+}
+
+// BackupTo writes a consistent copy of the database to path. It checkpoints
+// the write-ahead log first so the copy holds every committed write, then
+// copies the file. An existing file at path is replaced.
+func (s *Store) BackupTo(ctx context.Context, path string) error {
+	if _, err := s.db.Execute(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func (s *Store) ListComments(ctx context.Context, todoID string) ([]domain.Comment, error) {

@@ -27,6 +27,9 @@ type App struct {
 	Settings  settings.Settings
 	View      ViewMode
 
+	SearchQuery string
+	searchFrom  ViewMode
+
 	SelectedProject string
 	SelectedTodo    string
 	Status          string
@@ -106,7 +109,13 @@ func (a *App) Reload(ctx context.Context) error {
 	}
 	a.Comments = nil
 	a.Reminders = nil
-	a.applyView()
+	if a.View == ViewSearch && a.SearchQuery != "" {
+		if err := a.applySearch(ctx); err != nil {
+			return err
+		}
+	} else {
+		a.applyView()
+	}
 	if a.SelectedTodo != "" {
 		comments, err := a.store.ListComments(ctx, a.SelectedTodo)
 		if err != nil {
@@ -228,6 +237,12 @@ func (a *App) SelectProject(ctx context.Context, id string) error {
 	return a.Reload(ctx)
 }
 
+// ClearSelection closes the detail panel.
+func (a *App) ClearSelection(ctx context.Context) error {
+	a.SelectedTodo = ""
+	return a.Reload(ctx)
+}
+
 func (a *App) SelectTodo(ctx context.Context, id string) error {
 	a.SelectedTodo = id
 	a.Status = ""
@@ -247,10 +262,14 @@ func (a *App) AddProject(ctx context.Context, name string) error {
 }
 
 func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, error) {
-	if a.SelectedProject == "" {
+	projectID := a.SelectedProject
+	if parentID == "" && a.View != ViewProject && a.Settings.DefaultProject != "" {
+		projectID = a.Settings.DefaultProject
+	}
+	if projectID == "" {
 		return "", errors.New("no project selected")
 	}
-	t, err := a.store.CreateTodo(ctx, a.SelectedProject, parentID, title)
+	t, err := a.store.CreateTodo(ctx, projectID, parentID, title)
 	if err != nil {
 		return "", err
 	}

@@ -73,3 +73,35 @@ func TestSmartViews(t *testing.T) {
 		t.Fatal("no inbox project")
 	}
 }
+func TestQuickAddUsesDefaultProject(t *testing.T) {
+	ctx := context.Background()
+	a := newTestApp(t)
+	if err := a.AddProject(ctx, "Work"); err != nil {
+		t.Fatal(err)
+	}
+	var work string
+	for _, p := range a.Projects {
+		if p.Name == "Work" {
+			work = p.ID
+		}
+	}
+	if work == "" {
+		t.Fatal("project not created")
+	}
+	s := a.Settings
+	s.DefaultProject = work
+	if err := a.UpdateSettings(ctx, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.OpenView(ctx, ViewToday); err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.AddTodo(ctx, "quick task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	todo := a.Todo(id)
+	if todo == nil || todo.ProjectID != work {
+		t.Fatalf("todo project = %+v, want %q", todo, work)
+	}
+}

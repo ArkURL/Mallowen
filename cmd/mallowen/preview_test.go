@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	mygoi18n "github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arkurl/Mallowen/internal/app"
@@ -66,10 +67,15 @@ func (u *uiApp) previewView(c *ui.Context) {
 	c.SetTheme(u.palette(c))
 	th := c.Theme()
 	ui.Row(c).Fill().Background(th.Background).Children(func() {
-		ui.Column(c).Width(236).AlignSelf(ui.Stretch).Background(th.SurfaceHover).Children(func() { u.left(c) })
+		ui.Column(c).Width(236).AlignSelf(ui.Stretch).Children(func() { u.left(c) })
 		ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Children(func() { u.content(c) })
-		ui.Column(c).Width(360).AlignSelf(ui.Stretch).Background(th.SurfaceHover).Children(func() { u.detail(c) })
+		ui.Column(c).Width(360).AlignSelf(ui.Stretch).Children(func() { u.detail(c) })
 	})
+}
+
+func styleTester(tt *ui.Tester) {
+	tt.SetLocale("zh-Hans")
+	tt.SetRegion(mygoi18n.Region{Locale: "zh-Hans", FirstWeekday: time.Monday, HourCycle: 24})
 }
 
 func savePreview(t *testing.T, tt *ui.Tester, path string) {
@@ -94,6 +100,7 @@ func TestPreview(t *testing.T) {
 	}
 	u := previewUI(t)
 	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
 	savePreview(t, tt, "/tmp/mallowen-app.png")
 	tt.SetDark(true)
 	tt.Frame()
@@ -101,6 +108,7 @@ func TestPreview(t *testing.T) {
 
 	u.settingsSection = "general"
 	st := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(st)
 	savePreview(t, st, "/tmp/mallowen-settings-go.png")
 	st.SetDark(true)
 	st.Frame()
@@ -108,5 +116,19 @@ func TestPreview(t *testing.T) {
 
 	u.settingsSection = "appearance"
 	sa := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(sa)
 	savePreview(t, sa, "/tmp/mallowen-settings-appearance.png")
+
+	u.settingsSection = "data"
+	sd := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(sd)
+	savePreview(t, sd, "/tmp/mallowen-settings-data.png")
+
+	if err := u.app.Search(context.Background(), "设置"); err != nil {
+		t.Fatal(err)
+	}
+	u.search = "设置"
+	stt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(stt)
+	savePreview(t, stt, "/tmp/mallowen-search.png")
 }

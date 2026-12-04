@@ -7,13 +7,14 @@ import (
 
 // Settings are the app's preferences, stored locally in the meta table.
 type Settings struct {
-	Theme             string `json:"theme"`       // system, light, dark
-	Accent            string `json:"accent"`      // jade, indigo, amber, rose
-	Density           string `json:"density"`     // comfortable, compact
-	StartView         string `json:"start_view"`  // today, inbox, last
-	DateFormat        string `json:"date_format"` // long, iso, us
-	WeekStart         string `json:"week_start"`  // monday, sunday
-	TimeFormat        string `json:"time_format"` // 24, 12
+	Theme             string `json:"theme"`           // system, light, dark
+	Accent            string `json:"accent"`          // jade, indigo, amber, rose
+	Density           string `json:"density"`         // comfortable, compact
+	StartView         string `json:"start_view"`      // today, inbox, last
+	DefaultProject    string `json:"default_project"` // project id, empty for inbox
+	DateFormat        string `json:"date_format"`     // long, iso, us
+	WeekStart         string `json:"week_start"`      // monday, sunday
+	TimeFormat        string `json:"time_format"`     // 24, 12
 	Notifications     bool   `json:"notifications"`
 	ReminderLead      int    `json:"reminder_lead_minutes"`
 	Sound             bool   `json:"sound"`
