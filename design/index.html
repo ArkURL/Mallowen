@@ -171,6 +171,7 @@
   .sidebar-footer { margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; }
   .sync { display: flex; align-items: center; gap: 7px; padding: 2px 8px 7px; color: var(--muted); font-size: 10px; }
   .pulse { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .pulse.muted { background: var(--muted); box-shadow: none; }
   .footer-row {
     display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px;
     border: 0; border-radius: 7px; background: transparent; color: var(--text-2);
@@ -467,9 +468,8 @@
         <div class="project"><span class="dot rose"></span><span>团队例会</span><span class="count">2</span></div>
         <div class="project"><span class="dot gray"></span><span>归档</span></div>
         <div class="sidebar-footer">
-          <div class="sync"><span class="pulse"></span><span>已同步 · 刚刚</span></div>
-          <button class="footer-row" data-screen="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span><span class="kbd">⌘,</span></button>
-          <div class="footer-row"><div class="avatar">LY</div><span>林言</span><span class="kbd" style="margin-left:auto">⌘K</span></div>
+          <div class="sync"><span class="pulse muted"></span><span>仅保存在本机</span></div>
+          <button class="footer-row" data-screen="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span><span class="kbd" style="margin-left:auto">⌘,</span></button>
         </div>
       </aside>
 

@@ -534,23 +534,18 @@ func (u *uiApp) left(c *ui.Context) {
 		}
 
 		ui.Spacer(c)
-		sync := ui.Row(c).Padding(0, 8, 6, 8).Gap(7).Children(func() {
-			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().Accent)
+		ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Children(func() {
+			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
 			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)
 		})
-		_ = sync
 		settings := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
 		settings.Children(func() {
 			components.Icon(c, lucide.Settings).Size(14, 14).TextColor(c.Theme().TextMuted)
 			ui.Text(c, u.t("app.settings")).FontSize(12)
+			ui.Spacer(c)
+			ui.Text(c, "⌘,").FontSize(9).TextColor(c.Theme().TextMuted).Padding(1, 5).Radius(4).Background(c.Theme().Surface)
 		})
 		settings.OnClick(u.openSettings)
-		me := ui.Row(c).Padding(0, 8, 7, 8).Gap(8).Children(func() {
-			avatar := ui.Column(c).Width(24).Height(24).Center().Radius(12).Background(c.Theme().SurfacePressed)
-			avatar.Children(func() { ui.Text(c, "M").FontSize(9).Bold().TextColor(c.Theme().TextMuted) })
-			ui.Text(c, u.t("app.me")).FontSize(12)
-		})
-		_ = me
 	})
 }
 
