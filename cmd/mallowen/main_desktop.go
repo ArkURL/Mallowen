@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/attachments"
+	"github.com/arkurl/Mallowen/internal/domain"
 	"github.com/arkurl/Mallowen/internal/i18n"
 	"github.com/arkurl/Mallowen/internal/platform"
 	"github.com/arkurl/Mallowen/internal/reminders"
@@ -33,17 +35,19 @@ import (
 )
 
 type uiApp struct {
-	app         *app.App
-	attachments *attachments.Service
-	outline     ui.OutlineState[string]
-	list        ui.ListState
-	md          markdown.Options
-	win         *mygo.Window
-	shell       *sidebar.Shell
-	closer      io.Closer
-	settingsWin *mygo.Window
-	activityWin *mygo.Window
-	activity    []app.Activity
+	app             *app.App
+	attachments     *attachments.Service
+	outline         ui.OutlineState[string]
+	list            ui.ListState
+	md              markdown.Options
+	win             *mygo.Window
+	shell           *sidebar.Shell
+	closer          io.Closer
+	settingsWin     *mygo.Window
+	activityWin     *mygo.Window
+	activity        []app.Activity
+	activityToday   bool
+	activityProject string
 
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
@@ -57,6 +61,10 @@ type uiApp struct {
 	newTodo         string
 	newChild        string
 	upcomingDay     int
+	tagOpen         bool
+	tagDraft        string
+	groupByTag      bool
+	boardMode       bool
 	subtaskOpen     bool
 	confirmDelete   bool
 	menuOpen        bool
@@ -215,6 +223,8 @@ func (u *uiApp) syncDrafts() {
 	u.subtaskOpen = false
 	u.confirmDelete = false
 	u.menuOpen = false
+	u.tagOpen = false
+	u.tagDraft = ""
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -863,7 +873,7 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 					}
 				})
 				for _, id := range ids {
-					u.row(c, id)
+					u.row(c, id, false)
 				}
 				if u.upcomingDay > 0 && len(ids) == 0 {
 					ui.Text(c, u.t("app.day_empty")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(14, 4)
@@ -892,6 +902,25 @@ func (u *uiApp) content(c *ui.Context) {
 				ui.Text(c, u.viewTitle()).FontSize(26).Bold()
 				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
 			})
+			ui.Spacer(c)
+			if u.app.View == app.ViewProject || u.app.View == app.ViewInbox {
+				group := ui.Row(c).Height(24).Padding(0, 8).Gap(4).Radius(6).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.group"))
+				if u.groupByTag {
+					group.Background(c.Theme().Accent.Alpha(0.12))
+				}
+				group.Children(func() {
+					ic := components.Icon(c, lucide.Columns3).Size(11, 11)
+					txt := ui.Text(c, u.t("app.group")).FontSize(10)
+					if u.groupByTag {
+						ic.TextColor(c.Theme().Accent)
+						txt.TextColor(c.Theme().Accent)
+					} else {
+						ic.TextColor(c.Theme().TextMuted)
+						txt.TextColor(c.Theme().TextMuted)
+					}
+				})
+				group.OnClick(func() { u.groupByTag = !u.groupByTag })
+			}
 		})
 		if u.app.View != app.ViewSearch {
 			if len(u.app.Todos) > 0 && (u.summaryOpen() > 0 || u.overdueCount() > 0) {
@@ -957,6 +986,10 @@ func (u *uiApp) content(c *ui.Context) {
 			})
 			return
 		}
+		if (u.app.View == app.ViewProject || u.app.View == app.ViewInbox) && u.groupByTag {
+			u.board(c)
+			return
+		}
 		if u.app.View.Flat() {
 			u.list.Key = func(i int) any {
 				if i < 0 || i >= len(u.app.Todos) {
@@ -968,11 +1001,11 @@ func (u *uiApp) content(c *ui.Context) {
 				if i < 0 || i >= len(u.app.Todos) {
 					return
 				}
-				u.row(c, u.app.Todos[i].ID)
+				u.row(c, u.app.Todos[i].ID, false)
 			}).Grow(1)
 		} else {
 			ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
-				u.row(c, id)
+				u.row(c, id, true)
 			}).Grow(1)
 		}
 	})
@@ -1015,7 +1048,139 @@ func (u *uiApp) toggleDone(c *ui.Context, id string) {
 	})
 }
 
-func (u *uiApp) row(c *ui.Context, id string) {
+func tagColor(c *ui.Context, name string) ui.Color {
+	palette := []ui.Color{ui.Hex("#3d6d9e"), ui.Hex("#a34f68"), ui.Hex("#b07923"), ui.Hex("#2f6f5e")}
+	if c.Theme().Dark {
+		palette = []ui.Color{ui.Hex("#79a8d6"), ui.Hex("#d98ba2"), ui.Hex("#d3a45b"), ui.Hex("#74b7a1")}
+	}
+	sum := 0
+	for _, r := range name {
+		sum = (sum*31 + int(r)) % 100000
+	}
+	return palette[sum%len(palette)]
+}
+
+func (u *uiApp) tagChip(c *ui.Context, name string, remove func()) ui.Element {
+	color := tagColor(c, name)
+	chip := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(color.Alpha(0.13))
+	chip.Children(func() {
+		ui.Text(c, name).FontSize(9.5).TextColor(color)
+		if remove != nil {
+			x := ui.Row(c).Width(14).Height(14).Center().Radius(7).Label(u.tf("app.remove_tag", name)).Cursor(ui.CursorPointer)
+			x.Children(func() {
+				components.Icon(c, lucide.X).Size(9, 9).TextColor(color.Alpha(0.75))
+			})
+			x.OnClick(remove)
+		}
+	})
+	return chip
+}
+
+func (u *uiApp) addTag(todoID string) {
+	t := u.app.Todo(todoID)
+	if t == nil {
+		return
+	}
+	tags := domain.SplitTags(t.Tags)
+	tags = append(tags, domain.SplitTags(u.tagDraft)...)
+	if err := u.app.SetTags(context.Background(), todoID, tags); err != nil {
+		u.fail(err)
+		return
+	}
+	u.tagDraft = ""
+	u.tagOpen = false
+}
+
+func (u *uiApp) removeTag(todoID, tag string) {
+	t := u.app.Todo(todoID)
+	if t == nil {
+		return
+	}
+	kept := make([]string, 0, 4)
+	for _, existing := range domain.SplitTags(t.Tags) {
+		if existing != tag {
+			kept = append(kept, existing)
+		}
+	}
+	if err := u.app.SetTags(context.Background(), todoID, kept); err != nil {
+		u.fail(err)
+	}
+}
+
+type tagGroup struct {
+	tag string
+	ids []string
+}
+
+func (u *uiApp) tagGroups() []tagGroup {
+	byTag := make(map[string][]string)
+	order := make([]string, 0)
+	for _, t := range u.app.Todos {
+		tag := ""
+		if tags := domain.SplitTags(t.Tags); len(tags) > 0 {
+			tag = tags[0]
+		}
+		if _, ok := byTag[tag]; !ok {
+			order = append(order, tag)
+		}
+		byTag[tag] = append(byTag[tag], t.ID)
+	}
+	sort.SliceStable(order, func(i, j int) bool {
+		if order[i] == "" {
+			return false
+		}
+		if order[j] == "" {
+			return true
+		}
+		if len(byTag[order[i]]) != len(byTag[order[j]]) {
+			return len(byTag[order[i]]) > len(byTag[order[j]])
+		}
+		return order[i] < order[j]
+	})
+	out := make([]tagGroup, 0, len(order))
+	for _, tag := range order {
+		out = append(out, tagGroup{tag: tag, ids: byTag[tag]})
+	}
+	return out
+}
+
+func (u *uiApp) board(c *ui.Context) {
+	u.boardMode = true
+	defer func() { u.boardMode = false }()
+	groups := u.tagGroups()
+	ui.ScrollHorizontal(c).Grow(1).Children(func() {
+		ui.Row(c).FillHeight().AlignSelf(ui.Stretch).Gap(10).Padding(0, 0, 8, 0).Children(func() {
+			for _, group := range groups {
+				color := c.Theme().TextMuted
+				label := u.t("app.ungrouped")
+				if group.tag != "" {
+					color = tagColor(c, group.tag)
+					label = group.tag
+				}
+				col := ui.Column(c).Width(250).FillHeight().Padding(10).Radius(10).Background(c.Theme().Surface).Border(1, c.Theme().Border).Gap(6)
+				col.Children(func() {
+					head := ui.Row(c).Gap(6).AlignSelf(ui.Stretch)
+					head.Children(func() {
+						ui.Column(c).Width(7).Height(7).Radius(4).Background(color)
+						ui.Text(c, label).FontSize(11).Bold()
+						ui.Spacer(c)
+						ui.Text(c, fmt.Sprint(len(group.ids))).FontSize(9).TextColor(c.Theme().TextMuted)
+					})
+					ui.Divider(c)
+					ui.Scroll(c).Grow(1).Children(func() {
+						ui.Column(c).Gap(2).Children(func() {
+							for _, id := range group.ids {
+								u.row(c, id, false)
+							}
+						})
+					})
+				})
+			}
+		})
+	})
+}
+
+func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
 	if t == nil {
@@ -1023,6 +1188,9 @@ func (u *uiApp) row(c *ui.Context, id string) {
 	}
 	done := t.Done()
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
+	if fill {
+		row.Grow(1)
+	}
 	row.OnClick(func() {
 		if err := u.app.SelectTodo(ctx, id); err != nil {
 			u.fail(err)
@@ -1090,6 +1258,15 @@ func (u *uiApp) row(c *ui.Context, id string) {
 				}
 				if r := u.app.ReminderFor(id); r != nil {
 					u.chip(c, lucide.Bell, u.dueLabel(time.UnixMicro(r.FireAt)), true)
+				}
+				if !u.boardMode {
+					for i, tag := range domain.SplitTags(t.Tags) {
+						if i == 2 {
+							u.chip(c, lucide.Tag, fmt.Sprintf("+%d", len(domain.SplitTags(t.Tags))-2), false)
+							break
+						}
+						u.tagChip(c, tag, nil)
+					}
 				}
 				if u.app.View.Flat() {
 					if p := u.app.Project(t.ProjectID); p != nil && p.Name != "Inbox" && p.Name != "收件箱" {
@@ -1210,6 +1387,23 @@ func (u *uiApp) detail(c *ui.Context) {
 						u.saveTitleNow(t.ID, u.draftTitle)
 					})
 				})
+
+				ui.Row(c).Gap(5).AlignSelf(ui.Stretch).Children(func() {
+					for _, tag := range domain.SplitTags(t.Tags) {
+						tag := tag
+						u.tagChip(c, tag, func() { u.removeTag(t.ID, tag) })
+					}
+					add := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(c.Theme().Surface).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.add_tag"))
+					add.Children(func() {
+						components.Icon(c, lucide.Plus).Size(9, 9).TextColor(c.Theme().TextMuted)
+						ui.Text(c, u.t("app.tag")).FontSize(9.5).TextColor(c.Theme().TextMuted)
+					})
+					add.OnClick(func() { u.tagOpen = !u.tagOpen })
+				})
+				if u.tagOpen {
+					in := ui.TextInput(c, &u.tagDraft).Height(28).AlignSelf(ui.Stretch).Placeholder(u.t("app.tag_hint"))
+					in.OnSubmit(func() { u.addTag(t.ID) })
+				}
 
 				ui.Divider(c)
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {

@@ -79,6 +79,21 @@ func previewUI(t *testing.T) *uiApp {
 	if err := a.SetDone(ctx, finished, true); err != nil {
 		t.Fatal(err)
 	}
+	tagByTitle := map[string]string{
+		"完成设置面板的信息架构":   "设计",
+		"把提醒的默认提前量写进设置": "设置",
+		"确认深色模式的对比度":    "设计",
+		"准备下周的团队例会":     "会议",
+		"整理阅读清单":        "阅读",
+		"规划下个版本":        "规划",
+	}
+	for _, todo := range a.Todos {
+		if tag, ok := tagByTitle[todo.Title]; ok {
+			if err := a.SetTags(ctx, todo.ID, []string{tag}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	for i, title := range []string{"准备下周的团队例会", "整理阅读清单", "规划下个版本"} {
 		id, err := a.AddTodo(ctx, title, "")
 		if err != nil {
@@ -170,6 +185,13 @@ func TestPreview(t *testing.T) {
 	av.SetDark(true)
 	av.Frame()
 	savePreview(t, av, "/tmp/mallowen-activity-dark.png")
+
+	u.app.OpenView(context.Background(), app.ViewInbox)
+	u.groupByTag = true
+	bt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(bt)
+	savePreview(t, bt, "/tmp/mallowen-board.png")
+	u.groupByTag = false
 
 	u.settingsSection = "appearance"
 	sa := ui.NewTester(u.settingsView, 980, 700)

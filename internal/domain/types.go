@@ -20,6 +20,7 @@ type Todo struct {
 	Rank        string
 	Title       string
 	NoteMD      string
+	Tags        string
 	Status      int // 0 open, 1 done, 2 canceled
 	Priority    int
 	DueAt       int64

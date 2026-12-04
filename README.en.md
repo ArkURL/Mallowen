@@ -43,7 +43,8 @@ desktop shell. Mallowen goes the other way:
 - Today and Inbox smart views; Upcoming shows a seven-day strip with a per-day agenda
 - Global search across todo titles, notes and comments
 - Click anywhere on a task row to open it; completing a task can be undone from a snackbar
-- An activity window for creates, completions, edits, deletes, comments and reminders
+- An activity window for creates, completions, edits, deletes, comments and reminders, filtered by today or project
+- Tags: up to four per task, added or removed in the detail panel; projects and Inbox can group tasks into tag columns
 - Rows glide as they are added or removed, and the progress bar animates
 - Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘L activity, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete
 - JSON and Markdown export, plus local SQLite backups

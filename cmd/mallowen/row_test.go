@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arkurl/Mallowen/internal/app"
 )
 
 func TestRowClickSelectsAndCompletesWithUndo(t *testing.T) {
@@ -49,5 +52,26 @@ func TestRowClickSelectsAndCompletesWithUndo(t *testing.T) {
 	restored := u.app.Todo(id)
 	if restored == nil || restored.Done() {
 		t.Fatalf("undo did not restore the todo: %+v", restored)
+	}
+}
+func TestInboxRowSelectsAnywhere(t *testing.T) {
+	u := previewUI(t)
+	if err := u.app.OpenView(context.Background(), app.ViewInbox); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+
+	title := "准备下周的团队例会"
+	rect, ok := tt.Find(title)
+	if !ok {
+		t.Fatalf("row %q not found", title)
+	}
+	tt.ClickAt(900, rect.Y+rect.H/2)
+	if u.app.SelectedTodo == "" {
+		t.Fatal("clicking the empty part of an Inbox row did not select it")
+	}
+	if got := u.app.Todo(u.app.SelectedTodo); got == nil || got.Title != title {
+		t.Fatalf("selected = %+v, want %q", got, title)
 	}
 }

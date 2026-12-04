@@ -67,3 +67,17 @@ func TestUpcomingAndActivityRender(t *testing.T) {
 		t.Fatalf("activity texts: %q", at.Texts())
 	}
 }
+func TestTagBoardRenders(t *testing.T) {
+	u := previewUI(t)
+	if err := u.app.OpenView(context.Background(), app.ViewInbox); err != nil {
+		t.Fatal(err)
+	}
+	u.groupByTag = true
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	for _, text := range []string{"收件箱", "分组", "设计", "未分组"} {
+		if !tt.HasText(text) {
+			t.Fatalf("board missing %q in %q", text, tt.Texts())
+		}
+	}
+}

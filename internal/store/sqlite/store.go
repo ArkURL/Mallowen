@@ -82,6 +82,22 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	todoCols, err := s.db.Query(ctx, "PRAGMA table_info(todo)")
+	if err != nil {
+		return err
+	}
+	hasTags := false
+	for _, r := range todoCols.Values {
+		if len(r) > 1 && asString(r[1]) == "tags" {
+			hasTags = true
+			break
+		}
+	}
+	if !hasTags {
+		if _, err := s.db.Execute(ctx, "ALTER TABLE todo ADD COLUMN tags TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -154,7 +170,7 @@ func (s *Store) CreateProject(ctx context.Context, name string) (domain.Project,
 }
 
 func (s *Store) ListTodos(ctx context.Context, projectID string) ([]domain.Todo, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, tags, status, priority,
 		due_at, start_at, completed_at, archived_at, created_at, updated_at
 		FROM todo WHERE project_id = ? AND deleted_at = 0 ORDER BY rank`, projectID)
 	if err != nil {
@@ -164,7 +180,7 @@ func (s *Store) ListTodos(ctx context.Context, projectID string) ([]domain.Todo,
 }
 
 func (s *Store) ListAllTodos(ctx context.Context) ([]domain.Todo, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, tags, status, priority,
 		due_at, start_at, completed_at, archived_at, created_at, updated_at
 		FROM todo WHERE deleted_at = 0 ORDER BY due_at, rank`)
 	if err != nil {
@@ -178,9 +194,9 @@ func scanTodos(rows mysqlite.Rows) []domain.Todo {
 	for _, r := range rows.Values {
 		out = append(out, domain.Todo{
 			ID: asString(r[0]), ProjectID: asString(r[1]), ParentID: asString(r[2]), Rank: asString(r[3]),
-			Title: asString(r[4]), NoteMD: asString(r[5]), Status: int(asInt(r[6])), Priority: int(asInt(r[7])),
-			DueAt: asInt(r[8]), StartAt: asInt(r[9]), CompletedAt: asInt(r[10]), ArchivedAt: asInt(r[11]),
-			CreatedAt: asInt(r[12]), UpdatedAt: asInt(r[13]),
+			Title: asString(r[4]), NoteMD: asString(r[5]), Tags: asString(r[6]), Status: int(asInt(r[7])), Priority: int(asInt(r[8])),
+			DueAt: asInt(r[9]), StartAt: asInt(r[10]), CompletedAt: asInt(r[11]), ArchivedAt: asInt(r[12]),
+			CreatedAt: asInt(r[13]), UpdatedAt: asInt(r[14]),
 		})
 	}
 	return out
@@ -193,16 +209,17 @@ func (s *Store) SearchTodos(ctx context.Context, query string) ([]domain.Todo, e
 	if q == "" {
 		return nil, nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT t.id, t.project_id, t.parent_id, t.rank, t.title, t.note_md, t.status, t.priority,
+	rows, err := s.db.Query(ctx, `SELECT t.id, t.project_id, t.parent_id, t.rank, t.title, t.note_md, t.tags, t.status, t.priority,
 		t.due_at, t.start_at, t.completed_at, t.archived_at, t.created_at, t.updated_at
 		FROM todo t
 		WHERE t.deleted_at = 0 AND (
 			instr(lower(t.title), lower(?)) > 0 OR
 			instr(lower(t.note_md), lower(?)) > 0 OR
+			instr(lower(t.tags), lower(?)) > 0 OR
 			EXISTS (SELECT 1 FROM comment c WHERE c.todo_id = t.id AND c.deleted_at = 0
 				AND instr(lower(c.body_md), lower(?)) > 0)
 		)
-		ORDER BY t.due_at, t.rank`, q, q, q)
+		ORDER BY t.due_at, t.rank`, q, q, q, q)
 	if err != nil {
 		return nil, err
 	}
@@ -267,6 +284,7 @@ var todoFields = map[string]string{
 	"completed_at": "completed_at",
 	"parent_id":    "parent_id",
 	"rank":         "rank",
+	"tags":         "tags",
 }
 
 func (s *Store) UpdateTodo(ctx context.Context, id, field string, value any) error {
@@ -524,7 +542,7 @@ func (s *Store) ListReminders(ctx context.Context) ([]domain.Reminder, error) {
 }
 
 func (s *Store) GetTodo(ctx context.Context, id string) (domain.Todo, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, status, priority,
+	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, tags, status, priority,
 		due_at, start_at, completed_at, archived_at, created_at, updated_at
 		FROM todo WHERE id = ? AND deleted_at = 0`, id)
 	if err != nil {

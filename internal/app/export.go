@@ -98,6 +98,9 @@ func writeTree(b *strings.Builder, todos []domain.Todo, comments map[string][]do
 			box = "[-]"
 		}
 		line := indent + "- " + box + " " + t.Title
+		for _, tag := range domain.SplitTags(t.Tags) {
+			line += " #" + tag
+		}
 		if t.DueAt > 0 {
 			line += " (due " + time.UnixMicro(t.DueAt).Format("2006-01-02 15:04") + ")"
 		}

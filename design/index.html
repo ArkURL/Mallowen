@@ -301,6 +301,17 @@
     color: var(--text-2); font-size: 10.5px;
   }
   .schedule-row .switch { flex: none; }
+  .tag-row { display: flex; align-items: center; gap: 5px; margin: 0 0 12px; flex-wrap: wrap; }
+  .tag-chip {
+    display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 5px;
+    border-radius: 5px; background: rgba(61,109,158,.13); color: #3d6d9e; font-size: 9.5px;
+  }
+  .tag-chip button {
+    width: 13px; height: 13px; padding: 0; border: 0; border-radius: 50%;
+    background: transparent; color: inherit; opacity: .7; cursor: pointer; line-height: 1;
+  }
+  .tag-chip.add { background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+
 
   .note { color: var(--text-2); font-size: 12.2px; line-height: 1.7; }
   .note strong { color: var(--text); font-weight: 600; }
@@ -540,6 +551,7 @@
                 <div class="task-meta">
                   <span class="chip"><svg class="icon-sm"><use href="#i-clock"/></svg>今天 15:00</span>
                   <span class="chip accent"><svg class="icon-sm"><use href="#i-bell"/></svg>提前 10 分钟</span>
+                  <span class="chip blue">设计</span>
                   <span class="chip"><svg class="icon-sm"><use href="#i-comment"/></svg>3</span>
                 </div>
               </div>
@@ -615,6 +627,10 @@
         </div>
         <div class="inspector-scroll">
           <h2>完成设置面板的信息架构</h2>
+          <div class="tag-row">
+            <span class="tag-chip">设计 <button aria-label="移除标签">×</button></span>
+            <span class="tag-chip add">+ 标签</span>
+          </div>
           <div class="section-title schedule-title">
             <span>日程</span>
             <span class="schedule-clear">清除日期</span>
@@ -667,6 +683,10 @@
       <div class="activity-head">
         <h2>日志</h2>
         <p>记录本机的创建、完成、修改和删除。</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px">
+        <div class="segmented"><button class="active">全部</button><button>今天</button></div>
+        <select style="flex:1"><option>所有项目</option><option>产品发布</option><option>个人</option></select>
       </div>
       <div class="log-list">
         <div class="log-row">

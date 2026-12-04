@@ -9,11 +9,12 @@ import (
 
 // Activity is one human-readable entry of the local operation log.
 type Activity struct {
-	At       int64
-	Kind     string
-	Title    string
-	Detail   string
-	DetailAt int64
+	At        int64
+	Kind      string
+	Title     string
+	Detail    string
+	DetailAt  int64
+	ProjectID string
 }
 
 // Activity kinds the view translates.
@@ -32,6 +33,7 @@ const (
 	ActivityProject       = "project"
 	ActivityProjectDelete = "project_delete"
 	ActivityAttachment    = "attachment"
+	ActivityTag           = "tag"
 )
 
 // ActivityLog returns recent operations, newest first, collapsed so that the
@@ -62,8 +64,10 @@ func (a *App) ActivityLog(ctx context.Context, limit int) ([]Activity, error) {
 	}
 
 	todoTitle := make(map[string]string, len(todos))
+	todoProject := make(map[string]string, len(todos))
 	for _, t := range todos {
 		todoTitle[t.ID] = t.Title
+		todoProject[t.ID] = t.ProjectID
 	}
 	projectName := make(map[string]string, len(projects))
 	for _, p := range projects {
@@ -82,7 +86,7 @@ func (a *App) ActivityLog(ctx context.Context, limit int) ([]Activity, error) {
 	var lastKey string
 	var lastAt int64
 	for _, op := range ops {
-		act, ok := activityFor(op, todoTitle, projectName, commentTodo, reminderTodo)
+		act, ok := activityFor(op, todoTitle, todoProject, projectName, commentTodo, reminderTodo)
 		if !ok {
 			continue
 		}
@@ -99,11 +103,12 @@ func (a *App) ActivityLog(ctx context.Context, limit int) ([]Activity, error) {
 	return out, nil
 }
 
-func activityFor(op domain.Op, todos, projects, comments, reminders map[string]string) (Activity, bool) {
+func activityFor(op domain.Op, todos, todoProjects, projects, comments, reminders map[string]string) (Activity, bool) {
 	act := Activity{At: op.CreatedAt}
 	switch op.Entity {
 	case "todo":
 		act.Title = todos[op.EntityID]
+		act.ProjectID = todoProjects[op.EntityID]
 		switch op.Field {
 		case "created":
 			act.Kind = ActivityCreate
@@ -124,6 +129,8 @@ func activityFor(op domain.Op, todos, projects, comments, reminders map[string]s
 		case "due_at":
 			act.Kind = ActivityDue
 			act.DetailAt = opInt(op.Value)
+		case "tags":
+			act.Kind = ActivityTag
 		case "deleted_at":
 			act.Kind = ActivityDelete
 		default:
@@ -131,6 +138,7 @@ func activityFor(op domain.Op, todos, projects, comments, reminders map[string]s
 		}
 	case "project":
 		act.Title = projects[op.EntityID]
+		act.ProjectID = op.EntityID
 		switch op.Field {
 		case "created":
 			act.Kind = ActivityProject
@@ -144,13 +152,17 @@ func activityFor(op domain.Op, todos, projects, comments, reminders map[string]s
 		if op.Field == "deleted_at" {
 			act.Kind = ActivityCommentDelete
 		}
-		act.Title = todos[comments[op.EntityID]]
+		todoID := comments[op.EntityID]
+		act.Title = todos[todoID]
+		act.ProjectID = todoProjects[todoID]
 	case "reminder":
 		act.Kind = ActivityReminder
 		if op.Field == "deleted_at" {
 			act.Kind = ActivityReminderClear
 		}
-		act.Title = todos[reminders[op.EntityID]]
+		todoID := reminders[op.EntityID]
+		act.Title = todos[todoID]
+		act.ProjectID = todoProjects[todoID]
 	case "attachment":
 		if op.Field != "created" {
 			return Activity{}, false

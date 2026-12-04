@@ -94,6 +94,8 @@ func (u *uiApp) activityText(kind string) string {
 		return u.t("act.project_delete")
 	case app.ActivityAttachment:
 		return u.t("act.attachment")
+	case app.ActivityTag:
+		return u.t("act.tag")
 	default:
 		return kind
 	}
@@ -121,9 +123,29 @@ func (u *uiApp) activityIcon(kind string) func() *ui.SVG {
 		return lucide.FolderPlus
 	case app.ActivityAttachment:
 		return lucide.Image
+	case app.ActivityTag:
+		return lucide.Tag
 	default:
 		return lucide.Activity
 	}
+}
+
+func (u *uiApp) filteredActivity() []app.Activity {
+	if !u.activityToday && u.activityProject == "" {
+		return u.activity
+	}
+	now := time.Now()
+	out := make([]app.Activity, 0, len(u.activity))
+	for _, item := range u.activity {
+		if u.activityToday && !sameDay(time.UnixMicro(item.At), now) {
+			continue
+		}
+		if u.activityProject != "" && item.ProjectID != u.activityProject {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (u *uiApp) activityView(c *ui.Context) {
@@ -137,16 +159,52 @@ func (u *uiApp) activityView(c *ui.Context) {
 			}
 		})
 		ui.Text(c, u.t("app.activity_desc")).FontSize(10.5).TextColor(c.Theme().TextMuted)
-		if len(u.activity) == 0 {
+
+		ui.Row(c).AlignSelf(ui.Stretch).Gap(8).Children(func() {
+			idx := 0
+			if u.activityToday {
+				idx = 1
+			}
+			if ui.Segmented(c, &idx, u.t("app.all"), u.t("app.today")).Changed() {
+				u.activityToday = idx == 1
+			}
+			names := []string{u.t("app.all_projects")}
+			ids := []string{""}
+			for _, p := range u.app.Projects {
+				names = append(names, p.Name)
+				ids = append(ids, p.ID)
+			}
+			selected := names[0]
+			for i, id := range ids {
+				if id == u.activityProject {
+					selected = names[i]
+				}
+			}
+			sel := ui.Select(c, &selected, names).Grow(1).Label(u.t("app.all_projects"))
+			if sel.Changed() {
+				for i, name := range names {
+					if name == selected {
+						u.activityProject = ids[i]
+					}
+				}
+			}
+		})
+
+		items := u.filteredActivity()
+		if len(items) == 0 {
 			ui.Column(c).Grow(1).Center().Gap(7).Children(func() {
 				components.Icon(c, lucide.FileClock).Size(28, 28).TextColor(c.Theme().TextMuted.Alpha(0.6))
-				ui.Text(c, u.t("app.activity_empty")).FontSize(12).TextColor(c.Theme().TextMuted)
+				empty := u.t("app.activity_empty")
+				if u.activityToday || u.activityProject != "" {
+					empty = u.t("app.activity_empty_filter")
+				}
+				ui.Text(c, empty).FontSize(12).TextColor(c.Theme().TextMuted)
 			})
 			return
 		}
 		ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
 			ui.Column(c).Children(func() {
-				for _, item := range u.activity {
+				for _, item := range items {
 					u.activityRow(c, item)
 				}
 			})
