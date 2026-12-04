@@ -42,6 +42,8 @@ type uiApp struct {
 	shell       *sidebar.Shell
 	closer      io.Closer
 	settingsWin *mygo.Window
+	activityWin *mygo.Window
+	activity    []app.Activity
 
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
@@ -54,6 +56,7 @@ type uiApp struct {
 	newProjectOpen  bool
 	newTodo         string
 	newChild        string
+	upcomingDay     int
 	subtaskOpen     bool
 	confirmDelete   bool
 	menuOpen        bool
@@ -457,6 +460,8 @@ func (u *uiApp) navItem(c *ui.Context, view app.ViewMode, icon func() *ui.SVG, l
 		}
 		u.search = ""
 		u.draftFor = ""
+		u.upcomingDay = 0
+		u.app.QuickDue = time.Time{}
 	})
 }
 
@@ -488,6 +493,82 @@ func (u *uiApp) chip(c *ui.Context, icon func() *ui.SVG, text string, accent boo
 	return row
 }
 
+func dayStart(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+}
+
+func dayEnd(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 23, 59, 59, 0, t.Location())
+}
+
+func (u *uiApp) upcomingDays() []time.Time {
+	now := time.Now()
+	days := make([]time.Time, 7)
+	for i := range days {
+		days[i] = dayStart(now.AddDate(0, 0, i+1))
+	}
+	return days
+}
+
+func (u *uiApp) dayTodoIDs(day time.Time) []string {
+	out := make([]string, 0)
+	for _, t := range u.app.Todos {
+		if t.DueAt > 0 && sameDay(time.UnixMicro(t.DueAt), day) {
+			out = append(out, t.ID)
+		}
+	}
+	return out
+}
+
+func (u *uiApp) dayOpenCount(day time.Time) int {
+	n := 0
+	for _, t := range u.app.AllTodos {
+		if t.Status == 0 && t.DeletedAt == 0 && t.DueAt > 0 && sameDay(time.UnixMicro(t.DueAt), day) {
+			n++
+		}
+	}
+	return n
+}
+
+func (u *uiApp) weekdayShort(t time.Time) string {
+	if u.app.Language == i18n.EN {
+		return t.Format("Mon")
+	}
+	return [...]string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}[t.Weekday()]
+}
+
+func (u *uiApp) shortDate(t time.Time) string {
+	if u.app.Language == i18n.EN {
+		return t.Format("Jan 2")
+	}
+	return fmt.Sprintf("%d月%d日", t.Month(), t.Day())
+}
+
+func (u *uiApp) dateRange(from, to time.Time) string {
+	if u.app.Language == i18n.EN {
+		return from.Format("Jan 2") + " – " + to.Format("Jan 2")
+	}
+	return fmt.Sprintf("%d月%d日 – %d月%d日", from.Month(), from.Day(), to.Month(), to.Day())
+}
+
+func (u *uiApp) dayHeading(day time.Time) string {
+	prefix := ""
+	if sameDay(day, time.Now().AddDate(0, 0, 1)) {
+		prefix = u.t("app.tomorrow") + " · "
+	}
+	return prefix + u.shortDate(day) + " " + u.weekdayShort(day)
+}
+
+func (u *uiApp) summaryOpen() int {
+	if u.app.View == app.ViewUpcoming && u.upcomingDay > 0 {
+		days := u.upcomingDays()
+		return len(u.dayTodoIDs(days[u.upcomingDay-1]))
+	}
+	return u.openCount()
+}
+
 func (u *uiApp) chipWarn(c *ui.Context, icon func() *ui.SVG, text string) ui.Element {
 	warn := warningColor(c)
 	row := ui.Row(c).Height(20).Padding(0, 6).Gap(4).Radius(5).Background(warn.Alpha(0.12))
@@ -517,10 +598,7 @@ func (u *uiApp) left(c *ui.Context) {
 			mark.Children(func() {
 				ui.Text(c, "M").FontSize(13).Bold().TextColor(c.Theme().AccentText)
 			})
-			ui.Column(c).Gap(1).Children(func() {
-				ui.Text(c, "Mallowen").FontSize(14).Bold()
-				ui.Text(c, "LOCAL-FIRST").FontSize(8.5).TextColor(c.Theme().TextMuted)
-			})
+			ui.Text(c, "Mallowen").FontSize(14).Bold()
 		})
 		field := ui.SearchField(c, &u.search).AlignSelf(ui.Stretch).Height(30).Label(u.t("app.search")).Placeholder(u.t("app.search"))
 		if u.focusSearch {
@@ -530,6 +608,10 @@ func (u *uiApp) left(c *ui.Context) {
 		if field.Changed() {
 			if err := u.app.Search(ctx, u.search); err != nil {
 				u.fail(err)
+			}
+			if u.search == "" {
+				u.upcomingDay = 0
+				u.app.QuickDue = time.Time{}
 			}
 			u.draftFor = ""
 		}
@@ -593,6 +675,8 @@ func (u *uiApp) left(c *ui.Context) {
 				}
 				u.search = ""
 				u.draftFor = ""
+				u.upcomingDay = 0
+				u.app.QuickDue = time.Time{}
 			})
 		}
 
@@ -601,6 +685,14 @@ func (u *uiApp) left(c *ui.Context) {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
 			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)
 		})
+		activity := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
+		activity.Children(func() {
+			components.Icon(c, lucide.FileClock).Size(14, 14).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.t("app.activity")).FontSize(12)
+			ui.Spacer(c)
+			ui.Text(c, "⌘L").FontSize(9).TextColor(c.Theme().TextMuted).Padding(1, 5).Radius(4).Background(c.Theme().Surface)
+		})
+		activity.OnClick(u.openActivity)
 		settings := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
 		settings.Children(func() {
 			components.Icon(c, lucide.Settings).Size(14, 14).TextColor(c.Theme().TextMuted)
@@ -635,7 +727,8 @@ func (u *uiApp) viewSub() string {
 	case app.ViewToday:
 		return u.t("app.today_sub")
 	case app.ViewUpcoming:
-		return u.t("app.upcoming_sub")
+		days := u.upcomingDays()
+		return u.dateRange(days[0], days[6])
 	case app.ViewInbox:
 		return u.t("app.inbox_sub")
 	case app.ViewSearch:
@@ -655,6 +748,9 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
 		u.openSettings()
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyL, func() {
+		u.openActivity()
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
 		if u.shell != nil {
@@ -701,6 +797,90 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 	})
 }
 
+func (u *uiApp) upcomingBody(c *ui.Context) {
+	days := u.upcomingDays()
+	strip := ui.Row(c).AlignSelf(ui.Stretch).Gap(6)
+	strip.Children(func() {
+		for i, day := range days {
+			selected := u.upcomingDay == i+1
+			cell := ui.Column(c).Grow(1).Height(58).Padding(6, 2).Radius(9).Gap(1).Center().Cursor(ui.CursorPointer)
+			cell.Background(c.Theme().Surface).Border(1, c.Theme().Border)
+			if selected {
+				cell.Background(c.Theme().Accent.Alpha(0.14))
+				cell.Border(1, c.Theme().Accent.Alpha(0.35))
+			} else if cell.Hovered() {
+				cell.Background(c.Theme().SurfaceHover)
+			}
+			cell.Children(func() {
+				label := u.weekdayShort(day)
+				if i == 0 {
+					label = u.t("app.tomorrow")
+				}
+				fg := c.Theme().TextMuted
+				dayFg := c.Theme().Text
+				if selected {
+					fg = c.Theme().Accent
+					dayFg = c.Theme().Accent
+				}
+				ui.Text(c, label).FontSize(9.5).TextColor(fg)
+				ui.Text(c, fmt.Sprint(day.Day())).FontSize(16).Bold().TextColor(dayFg)
+				count := ui.Row(c).Height(11)
+				count.Children(func() {
+					if n := u.dayOpenCount(day); n > 0 {
+						ui.Text(c, fmt.Sprint(n)).FontSize(9).TextColor(fg)
+					}
+				})
+			})
+			cell.OnClick(func() {
+				if selected {
+					u.upcomingDay = 0
+					u.app.QuickDue = time.Time{}
+					return
+				}
+				u.upcomingDay = i + 1
+				u.app.QuickDue = dayEnd(day)
+			})
+		}
+	})
+
+	ui.Scroll(c).Grow(1).Children(func() {
+		ui.Column(c).Gap(2).Children(func() {
+			shown := 0
+			for _, day := range days {
+				if u.upcomingDay > 0 && !sameDay(day, days[u.upcomingDay-1]) {
+					continue
+				}
+				ids := u.dayTodoIDs(day)
+				if u.upcomingDay == 0 && len(ids) == 0 {
+					continue
+				}
+				head := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 2, 4, 2)
+				head.Children(func() {
+					ui.Text(c, u.dayHeading(day)).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+					ui.Spacer(c)
+					if len(ids) > 0 {
+						ui.Text(c, fmt.Sprint(len(ids))).FontSize(9).TextColor(c.Theme().TextMuted)
+					}
+				})
+				for _, id := range ids {
+					u.row(c, id)
+				}
+				if u.upcomingDay > 0 && len(ids) == 0 {
+					ui.Text(c, u.t("app.day_empty")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(14, 4)
+				}
+				shown += len(ids)
+			}
+			if shown == 0 && u.upcomingDay == 0 {
+				ui.Column(c).Padding(48, 0).Center().Gap(7).Children(func() {
+					components.Icon(c, lucide.CalendarDays).Size(30, 30).TextColor(c.Theme().TextMuted.Alpha(0.6))
+					ui.Text(c, u.t("app.upcoming_empty")).FontSize(12).TextColor(c.Theme().TextMuted)
+					ui.Text(c, u.t("app.empty_hint")).FontSize(10.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
+				})
+			}
+		})
+	})
+}
+
 func (u *uiApp) content(c *ui.Context) {
 	u.bindShortcuts(c)
 	top := sidebar.HeaderHeight(c) + 12
@@ -714,11 +894,11 @@ func (u *uiApp) content(c *ui.Context) {
 			})
 		})
 		if u.app.View != app.ViewSearch {
-			if len(u.app.Todos) > 0 {
+			if len(u.app.Todos) > 0 && (u.summaryOpen() > 0 || u.overdueCount() > 0) {
 				summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
 				summary.Children(func() {
 					ui.Row(c).Height(22).Padding(0, 8).Gap(5).Radius(11).Background(c.Theme().Surface).Children(func() {
-						ui.Text(c, u.tf("app.open_count", u.openCount())).FontSize(10).TextColor(c.Theme().TextMuted)
+						ui.Text(c, u.tf("app.open_count", u.summaryOpen())).FontSize(10).TextColor(c.Theme().TextMuted)
 					})
 					if n := u.overdueCount(); n > 0 {
 						warn := warningColor(c)
@@ -726,11 +906,12 @@ func (u *uiApp) content(c *ui.Context) {
 							ui.Text(c, u.tf("app.overdue_count", n)).FontSize(10).TextColor(warn)
 						})
 					}
-					if done, total := u.dayProgress(); total > 0 && done > 0 {
+					if done, total := u.dayProgress(); u.app.View == app.ViewToday && total > 0 && done > 0 {
 						pct := float32(done) / float32(total)
 						bar := ui.Row(c).Width(88).Height(4).Radius(2).Background(c.Theme().Border).AlignSelf(ui.Center)
+						width := bar.Animate("progress", 88*pct, 240*time.Millisecond)
 						bar.Children(func() {
-							ui.Column(c).Width(88 * pct).Height(4).Radius(2).Background(c.Theme().Accent)
+							ui.Column(c).Width(width).Height(4).Radius(2).Background(c.Theme().Accent)
 						})
 						ui.Text(c, fmt.Sprintf("%d%%", int(pct*100+0.5))).FontSize(9.5).TextColor(c.Theme().TextMuted)
 					}
@@ -740,7 +921,11 @@ func (u *uiApp) content(c *ui.Context) {
 			quick.Children(func() {
 				plus := ui.Column(c).Width(22).Height(22).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
 				plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
-				in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1).Placeholder(u.t("app.add_task_hint"))
+				hint := u.t("app.add_task_hint")
+				if u.app.View == app.ViewUpcoming && u.upcomingDay > 0 {
+					hint = u.tf("app.add_to_day", u.shortDate(u.upcomingDays()[u.upcomingDay-1]))
+				}
+				in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1).Placeholder(hint)
 				if u.focusQuickAdd {
 					in.AutoFocus()
 					u.focusQuickAdd = false
@@ -748,6 +933,10 @@ func (u *uiApp) content(c *ui.Context) {
 				in.OnSubmit(u.addRootTodo)
 				ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
 			})
+		}
+		if u.app.View == app.ViewUpcoming {
+			u.upcomingBody(c)
+			return
 		}
 		if len(u.app.Todos) == 0 {
 			empty := u.t("app.no_tasks")
@@ -812,11 +1001,17 @@ func (u *uiApp) toggleDone(c *ui.Context, id string) {
 		return
 	}
 	u.draftFor = ""
+	if u.activityWin != nil {
+		u.loadActivity()
+	}
 	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), func() {
 		if err := u.app.SetDone(context.Background(), id, false); err != nil {
 			u.fail(err)
 		}
 		u.draftFor = ""
+		if u.activityWin != nil {
+			u.loadActivity()
+		}
 	})
 }
 
@@ -1207,6 +1402,7 @@ func main() {
 			log.Fatal(err)
 		}
 		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+		u.list.MoveAnimation = &ui.Snappy
 		u.md.LoadImage = u.loadImage
 		u.applyTheme()
 

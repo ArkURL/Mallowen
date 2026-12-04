@@ -20,7 +20,7 @@ const (
 	ViewSearch   ViewMode = "search"
 )
 
-func (v ViewMode) Flat() bool { return v == ViewToday || v == ViewUpcoming || v == ViewSearch }
+func (v ViewMode) Flat() bool { return v == ViewToday || v == ViewSearch }
 
 // endOfDay returns the last second of t's local day.
 func endOfDay(t time.Time) time.Time {
@@ -138,6 +138,7 @@ func (a *App) LeavingSearch() bool { return a.View == ViewSearch }
 func (a *App) OpenView(ctx context.Context, view ViewMode) error {
 	a.View = view
 	a.SearchQuery = ""
+	a.QuickDue = time.Time{}
 	a.SelectedTodo = ""
 	if view == ViewInbox || view == ViewToday || view == ViewUpcoming {
 		a.SelectedProject = a.inboxID()

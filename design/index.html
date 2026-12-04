@@ -338,6 +338,23 @@
     background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 600; cursor: pointer;
   }
   body.dark .send { color: #10231d; }
+  .activity-window {
+    width: min(560px, 100%); height: min(660px, calc(100vh - 128px)); min-height: 420px;
+    display: flex; flex-direction: column; padding: 22px 24px 18px; background: var(--window);
+  }
+  .activity-head h2 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
+  .activity-head p { margin: 5px 0 12px; color: var(--muted); font-size: 10.5px; }
+  .log-list { flex: 1; min-height: 0; overflow: auto; }
+  .log-row { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; border-bottom: 1px solid var(--line); }
+  .log-icon {
+    width: 26px; height: 26px; flex: none; border-radius: 50%; display: grid; place-items: center;
+    border: 1px solid var(--line); color: var(--muted); background: var(--surface);
+  }
+  .log-icon .icon { width: 13px; height: 13px; }
+  .log-main { flex: 1; min-width: 0; }
+  .log-title { font-size: 12px; color: var(--text); }
+  .log-sub { margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+  .log-time { flex: none; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
   .settings-window { grid-template-columns: 216px minmax(0, 1fr); width: min(1040px, 100%); height: min(700px, calc(100vh - 128px)); }
   .settings-sidebar { display: flex; flex-direction: column; padding: 16px 12px 13px; background: var(--sidebar); border-right: 1px solid var(--line); }
   .settings-title { padding: 0 8px 15px; font-size: 13px; font-weight: 650; letter-spacing: -.01em; }
@@ -454,6 +471,7 @@
     <div class="segmented" id="screen-switch">
       <button class="active" data-screen="app">主界面</button>
       <button data-screen="settings">设置</button>
+      <button data-screen="activity">日志</button>
     </div>
     <button class="preview-theme" id="theme-toggle"><svg class="icon" style="width:13px;height:13px"><use href="#i-moon"/></svg><span>深色</span></button>
   </div>
@@ -466,7 +484,7 @@
         <div class="traffic"><i></i><i></i><i></i></div>
         <div class="brand">
           <div class="mark">M</div>
-          <div><div class="brand-name">Mallowen</div><div class="brand-sub">Local-first</div></div>
+          <div class="brand-name">Mallowen</div>
         </div>
         <div class="search"><svg class="icon"><use href="#i-search"/></svg><span>搜索任务、项目、评论</span></div>
         <nav class="nav">
@@ -482,6 +500,7 @@
         <div class="project"><span class="dot gray"></span><span>归档</span></div>
         <div class="sidebar-footer">
           <div class="sync"><span class="pulse muted"></span><span>仅保存在本机</span></div>
+          <button class="footer-row" data-screen="activity"><svg class="icon"><use href="#i-clock"/></svg><span>日志</span><span class="kbd" style="margin-left:auto">⌘L</span></button>
           <button class="footer-row" data-screen="settings"><svg class="icon"><use href="#i-gear"/></svg><span>设置</span><span class="kbd" style="margin-left:auto">⌘,</span></button>
         </div>
       </aside>
@@ -643,6 +662,51 @@
     </div>
   </section>
 
+  <section class="screen" id="screen-activity" hidden>
+    <div class="window activity-window">
+      <div class="activity-head">
+        <h2>日志</h2>
+        <p>记录本机的创建、完成、修改和删除。</p>
+      </div>
+      <div class="log-list">
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-bell"/></svg></div>
+          <div class="log-main"><div class="log-title">设置了提醒</div><div class="log-sub">完成设置面板的信息架构</div></div>
+          <div class="log-time">刚刚</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-check"/></svg></div>
+          <div class="log-main"><div class="log-title">完成了任务</div><div class="log-sub">确认这版配色</div></div>
+          <div class="log-time">刚刚</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-calendar"/></svg></div>
+          <div class="log-main"><div class="log-title">修改了截止日期</div><div class="log-sub">整理上周的会议记录 · 12月3日</div></div>
+          <div class="log-time">刚刚</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-plus"/></svg></div>
+          <div class="log-main"><div class="log-title">创建了任务</div><div class="log-sub">整理上周的会议记录</div></div>
+          <div class="log-time">刚刚</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-comment"/></svg></div>
+          <div class="log-main"><div class="log-title">添加了评论</div><div class="log-sub">完成设置面板的信息架构</div></div>
+          <div class="log-time">11:15</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-plus"/></svg></div>
+          <div class="log-main"><div class="log-title">创建了项目</div><div class="log-sub">产品发布</div></div>
+          <div class="log-time">昨天 16:40</div>
+        </div>
+        <div class="log-row">
+          <div class="log-icon"><svg class="icon"><use href="#i-close"/></svg></div>
+          <div class="log-main"><div class="log-title">删除了任务</div><div class="log-sub">旧的会议纪要</div></div>
+          <div class="log-time">昨天 09:12</div>
+        </div>
+      </div>
+    </div>
+  </section>
   <section class="screen" id="screen-settings" hidden>
     <div class="window settings-window">
       <aside class="settings-sidebar">
@@ -765,6 +829,7 @@
             <div class="shortcut-row"><span>搜索</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">K</span></div></div>
             <div class="shortcut-row"><span>打开设置</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">,</span></div></div>
             <div class="shortcut-row"><span>切换侧边栏</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">B</span></div></div>
+            <div class="shortcut-row"><span>打开日志</span><div class="keys"><span class="kbd">⌘</span><span class="kbd">L</span></div></div>
           </div>
           <div class="group">
             <div class="group-title">任务</div>

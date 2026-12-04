@@ -79,6 +79,15 @@ func previewUI(t *testing.T) *uiApp {
 	if err := a.SetDone(ctx, finished, true); err != nil {
 		t.Fatal(err)
 	}
+	for i, title := range []string{"准备下周的团队例会", "整理阅读清单", "规划下个版本"} {
+		id, err := a.AddTodo(ctx, title, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := a.SetDue(ctx, id, endOfToday().AddDate(0, 0, i*2+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := a.SelectTodo(ctx, first); err != nil {
 		t.Fatal(err)
 	}
@@ -132,9 +141,35 @@ func TestPreview(t *testing.T) {
 	st := ui.NewTester(u.settingsView, 980, 700)
 	styleTester(st)
 	savePreview(t, st, "/tmp/mallowen-settings-go.png")
+	u.app.OpenView(context.Background(), app.ViewUpcoming)
+	up := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(up)
+	savePreview(t, up, "/tmp/mallowen-upcoming.png")
+	up.SetDark(true)
+	up.Frame()
+	savePreview(t, up, "/tmp/mallowen-upcoming-dark.png")
+
+	u.upcomingDay = 2
+	u.app.QuickDue = dayEnd(u.upcomingDays()[1])
+	upd := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(upd)
+	savePreview(t, upd, "/tmp/mallowen-upcoming-day.png")
+
+	u.app.OpenView(context.Background(), app.ViewToday)
+	u.upcomingDay = 0
+	u.app.QuickDue = time.Time{}
+
 	st.SetDark(true)
 	st.Frame()
 	savePreview(t, st, "/tmp/mallowen-settings-dark.png")
+
+	u.loadActivity()
+	av := ui.NewTester(u.activityView, 560, 660)
+	styleTester(av)
+	savePreview(t, av, "/tmp/mallowen-activity.png")
+	av.SetDark(true)
+	av.Frame()
+	savePreview(t, av, "/tmp/mallowen-activity-dark.png")
 
 	u.settingsSection = "appearance"
 	sa := ui.NewTester(u.settingsView, 980, 700)

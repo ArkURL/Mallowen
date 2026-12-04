@@ -246,17 +246,17 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 			ui.Row(c).Gap(8).Children(func() {
 				for _, name := range accents {
 					color := apptheme.Accent(name, c.Theme().Dark)
-					sw := ui.Button(c, "").Width(22).Height(22).Padding(0).Radius(11).Background(color)
+					ring := ui.Column(c).Width(26).Height(26).Center().Radius(13).Label(name).Cursor(ui.CursorPointer)
 					if s.Accent == name {
-						sw.Border(2, c.Theme().Text)
-						sw.Children(func() {
-							components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().AccentText)
-						})
+						ring.Border(2, c.Theme().Text)
 					}
-					if sw.Clicked() {
+					ring.Children(func() {
+						ui.Column(c).Width(18).Height(18).Radius(9).Background(color)
+					})
+					ring.OnClick(func() {
 						u.app.Settings.Accent = name
 						u.saveSettings()
-					}
+					})
 				}
 			})
 		})

@@ -350,6 +350,26 @@ func (s *Store) ListAllComments(ctx context.Context) ([]domain.Comment, error) {
 	return out, nil
 }
 
+// ListOps returns the newest operations first, at most limit.
+func (s *Store) ListOps(ctx context.Context, limit int) ([]domain.Op, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, device_id, entity, entity_id, field, value, hlc, created_at
+		FROM op ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Op, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Op{
+			ID: asString(r[0]), DeviceID: asString(r[1]), Entity: asString(r[2]), EntityID: asString(r[3]),
+			Field: asString(r[4]), Value: asString(r[5]), HLC: asString(r[6]), CreatedAt: asInt(r[7]),
+		})
+	}
+	return out, nil
+}
+
 // BackupTo writes a consistent copy of the database to path. It checkpoints
 // the write-ahead log first so the copy holds every committed write, then
 // copies the file. An existing file at path is replaced.

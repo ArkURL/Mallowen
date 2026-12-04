@@ -26,6 +26,7 @@ type App struct {
 	Language  i18n.Lang
 	Settings  settings.Settings
 	View      ViewMode
+	QuickDue  time.Time
 
 	SearchQuery string
 	searchFrom  ViewMode
@@ -231,6 +232,7 @@ func (a *App) PendingNotification(ctx context.Context) (string, error) {
 
 func (a *App) SelectProject(ctx context.Context, id string) error {
 	a.View = ViewProject
+	a.QuickDue = time.Time{}
 	a.SelectedProject = id
 	a.SelectedTodo = ""
 	a.Status = ""
@@ -279,7 +281,11 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	case ViewToday:
 		due = endOfDay(now).UnixMicro()
 	case ViewUpcoming:
-		due = endOfDay(now).AddDate(0, 0, 1).UnixMicro()
+		if !a.QuickDue.IsZero() {
+			due = a.QuickDue.UnixMicro()
+		} else {
+			due = endOfDay(now).AddDate(0, 0, 1).UnixMicro()
+		}
 	}
 	if due != 0 {
 		if err := a.store.UpdateTodo(ctx, t.ID, "due_at", due); err != nil {

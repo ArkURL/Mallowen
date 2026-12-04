@@ -46,3 +46,24 @@ func TestMainContentRenders(t *testing.T) {
 		t.Fatalf("main content texts: %q", tt.Texts())
 	}
 }
+func TestUpcomingAndActivityRender(t *testing.T) {
+	u := previewUI(t)
+	if err := u.app.OpenView(context.Background(), app.ViewUpcoming); err != nil {
+		t.Fatal(err)
+	}
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	if !tt.HasText("即将到来") || !tt.HasText("明天") {
+		t.Fatalf("upcoming texts: %q", tt.Texts())
+	}
+
+	u.loadActivity()
+	if len(u.activity) == 0 {
+		t.Fatal("no activity recorded")
+	}
+	at := ui.NewTester(u.activityView, 560, 660)
+	styleTester(at)
+	if !at.HasText("日志") {
+		t.Fatalf("activity texts: %q", at.Texts())
+	}
+}

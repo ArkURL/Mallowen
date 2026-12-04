@@ -40,10 +40,12 @@ desktop shell. Mallowen goes the other way:
 - Reminders through macOS local notifications, fired by the system even when the app is closed
 - Chinese and English UI, Chinese by default
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
-- Today / Upcoming / Inbox smart views
+- Today and Inbox smart views; Upcoming shows a seven-day strip with a per-day agenda
 - Global search across todo titles, notes and comments
 - Click anywhere on a task row to open it; completing a task can be undone from a snackbar
-- Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete
+- An activity window for creates, completions, edits, deletes, comments and reminders
+- Rows glide as they are added or removed, and the progress bar animates
+- Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘L activity, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete
 - JSON and Markdown export, plus local SQLite backups
 - Default project, density, date and time formats
 - Light and dark appearance with warm paper surfaces and a jade accent
