@@ -126,6 +126,7 @@ go tool mygo native check internal/reminders/localnotify
 - [ADR-001: Native UI with a platform kit](docs/adr/0001-native-ui-with-platform-kit.md)
 - [ADR-002: Local-first sync with an operation log](docs/adr/0002-local-first-sync.md)
 - [ADR-003: Comments as Markdown plus attachment URLs](docs/adr/0003-rich-text-comments.md)
+- [ADR-004: Device pairing and sync without accounts](docs/adr/0004-device-pairing-sync.md)
 
 ## Contributing
 

@@ -125,6 +125,7 @@ go tool mygo native check internal/reminders/localnotify
 - [ADR-001：原生 UI + 平台适配层](docs/adr/0001-native-ui-with-platform-kit.md)
 - [ADR-002：本地优先的 op-log 同步](docs/adr/0002-local-first-sync.md)
 - [ADR-003：评论使用 Markdown + 附件 URL](docs/adr/0003-rich-text-comments.md)
+- [ADR-004：无账号的设备配对与同步](docs/adr/0004-device-pairing-sync.md)
 
 ## 参与贡献
 
