@@ -662,14 +662,10 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 		}
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, func() {
-		t := u.app.Todo(u.app.SelectedTodo)
-		if t == nil {
+		if u.app.SelectedTodo == "" {
 			return
 		}
-		if err := u.app.SetDone(ctx, t.ID, !t.Done()); err != nil {
-			u.fail(err)
-		}
-		u.draftFor = ""
+		u.toggleDone(c, u.app.SelectedTodo)
 	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyBackspace, func() {
 		t := u.app.Todo(u.app.SelectedTodo)
@@ -773,8 +769,16 @@ func (u *uiApp) content(c *ui.Context) {
 			return
 		}
 		if u.app.View.Flat() {
-			u.list.Key = func(i int) any { return u.app.Todos[i].ID }
+			u.list.Key = func(i int) any {
+				if i < 0 || i >= len(u.app.Todos) {
+					return nil
+				}
+				return u.app.Todos[i].ID
+			}
 			ui.List(c, &u.list, len(u.app.Todos), func(i int) {
+				if i < 0 || i >= len(u.app.Todos) {
+					return
+				}
 				u.row(c, u.app.Todos[i].ID)
 			}).Grow(1)
 		} else {
@@ -785,6 +789,37 @@ func (u *uiApp) content(c *ui.Context) {
 	})
 }
 
+// toggleDone completes or restores a todo. Completing shows a toast with an
+// undo action, since the row leaves the list.
+func (u *uiApp) toggleDone(c *ui.Context, id string) {
+	ctx := context.Background()
+	t := u.app.Todo(id)
+	if t == nil {
+		return
+	}
+	if t.Done() {
+		if err := u.app.SetDone(ctx, id, false); err != nil {
+			u.fail(err)
+		}
+		return
+	}
+	title := t.Title
+	if u.app.SelectedTodo == id {
+		u.app.SelectedTodo = ""
+	}
+	if err := u.app.SetDone(ctx, id, true); err != nil {
+		u.fail(err)
+		return
+	}
+	u.draftFor = ""
+	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), func() {
+		if err := u.app.SetDone(context.Background(), id, false); err != nil {
+			u.fail(err)
+		}
+		u.draftFor = ""
+	})
+}
+
 func (u *uiApp) row(c *ui.Context, id string) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
@@ -792,9 +827,17 @@ func (u *uiApp) row(c *ui.Context, id string) {
 		return
 	}
 	done := t.Done()
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
+	row.OnClick(func() {
+		if err := u.app.SelectTodo(ctx, id); err != nil {
+			u.fail(err)
+		}
+		u.outline.Open.Add(id)
+	})
 	if id == u.app.SelectedTodo {
 		row.Background(c.Theme().Accent.Alpha(0.10))
+	} else if row.Hovered() {
+		row.Background(c.Theme().Surface)
 	}
 	row.ContextMenu(func(m *ui.Menu) {
 		if m.Item(u.t("app.add_subtask")).Chosen() {
@@ -813,7 +856,11 @@ func (u *uiApp) row(c *ui.Context, id string) {
 		}
 	})
 	row.Children(func() {
-		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55))
+		boxLabel := u.tf("app.complete_label", t.Title)
+		if done {
+			boxLabel = u.tf("app.uncomplete_label", t.Title)
+		}
+		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55)).Label(boxLabel)
 		if done {
 			box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
 			box.Children(func() {
@@ -823,9 +870,7 @@ func (u *uiApp) row(c *ui.Context, id string) {
 			box.Background(ui.RGBA(0, 0, 0, 0))
 		}
 		if box.Clicked() {
-			if err := u.app.SetDone(ctx, id, !done); err != nil {
-				u.fail(err)
-			}
+			u.toggleDone(c, id)
 			return
 		}
 		ui.Column(c).Gap(4).Children(func() {
@@ -833,12 +878,7 @@ func (u *uiApp) row(c *ui.Context, id string) {
 			if title == "" {
 				title = "—"
 			}
-			text := ui.Text(c, title).FontSize(12.8).OnClick(func() {
-				if err := u.app.SelectTodo(ctx, id); err != nil {
-					u.fail(err)
-				}
-				u.outline.Open.Add(id)
-			})
+			text := ui.Text(c, title).FontSize(12.8)
 			if done {
 				text.TextColor(c.Theme().TextMuted)
 			}
@@ -1178,6 +1218,7 @@ func main() {
 			MinHeight:     600,
 			StateKey:      "main",
 			Theme:         u.palette,
+			Toasts:        components.ToastOptions{Placement: components.ToastBottom},
 			LeftWidth:     236,
 			LeftMinWidth:  210,
 			LeftMaxWidth:  280,

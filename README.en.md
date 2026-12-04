@@ -42,6 +42,7 @@ desktop shell. Mallowen goes the other way:
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
 - Today / Upcoming / Inbox smart views
 - Global search across todo titles, notes and comments
+- Click anywhere on a task row to open it; completing a task can be undone from a snackbar
 - Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete
 - JSON and Markdown export, plus local SQLite backups
 - Default project, density, date and time formats
