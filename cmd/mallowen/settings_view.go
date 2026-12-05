@@ -64,8 +64,7 @@ func (u *uiApp) settingsView(c *ui.Context) {
 			u.settingsNav(c, "about", lucide.Info, u.t("settings.about"))
 			ui.Spacer(c)
 			ui.Divider(c)
-			ui.Text(c, "Mallowen 0.1.0").FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(8, 8, 0, 8)
-			ui.Text(c, "Local-first · macOS").FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(0, 8, 0, 8)
+			ui.Text(c, "Mallowen 0.1.0").FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(0, 8)
 		})
 		ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
 			ui.Column(c).Padding(26, 34, 36, 34).Gap(18).Children(func() {
@@ -354,6 +353,8 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 		u.shortcutRow(c, u.t("settings.shortcut_complete"), "⌘", "Enter")
 		u.shortcutRow(c, u.t("settings.shortcut_reminder"), "⌘", "R")
 		u.shortcutRow(c, u.t("settings.shortcut_delete"), "⌘", "⌫")
+		u.shortcutRow(c, u.t("settings.shortcut_back"), "⌘", "[")
+		u.shortcutRow(c, u.t("settings.shortcut_forward"), "⌘", "]")
 	})
 }
 

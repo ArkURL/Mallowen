@@ -13,7 +13,8 @@ func TestListShrink(t *testing.T) {
 	u := previewUI(t)
 	tt := ui.NewTester(u.previewView, 1340, 840)
 	styleTester(tt)
-	if len(u.app.Todos) == 0 {
+	before := len(u.app.Todos)
+	if before == 0 {
 		t.Fatal("no todos")
 	}
 	id := u.app.Todos[0].ID
@@ -21,7 +22,7 @@ func TestListShrink(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if len(u.app.Todos) != 4 {
-		t.Fatalf("todos = %d", len(u.app.Todos))
+	if got := len(u.app.Todos); got != before-1 {
+		t.Fatalf("todos = %d, want %d", got, before-1)
 	}
 }

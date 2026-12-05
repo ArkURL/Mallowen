@@ -193,6 +193,39 @@ func TestPreview(t *testing.T) {
 	savePreview(t, bt, "/tmp/mallowen-board.png")
 	u.groupByTag = false
 
+	u.app.OpenView(context.Background(), app.ViewToday)
+	if len(u.app.Todos) > 0 {
+		if err := u.app.SelectTodo(context.Background(), u.app.Todos[0].ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dc := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(dc)
+	dc.Frame()
+	u.confirmDelete = true
+	dc.Frame()
+	savePreview(t, dc, "/tmp/mallowen-delete-confirm.png")
+	dc.SetDark(true)
+	dc.Frame()
+	savePreview(t, dc, "/tmp/mallowen-delete-confirm-dark.png")
+	dc.SetDark(false)
+	u.confirmDelete = false
+
+	if len(u.app.Todos) > 0 {
+		rect, ok := dc.Find(u.app.Todos[0].Title)
+		if ok {
+			dc.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+			dc.Frame()
+			savePreview(t, dc, "/tmp/mallowen-row-menu.png")
+			dc.CloseMenu()
+		}
+	}
+
+	u.settingsSection = "shortcuts"
+	sh := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(sh)
+	savePreview(t, sh, "/tmp/mallowen-settings-shortcuts.png")
+
 	u.settingsSection = "appearance"
 	sa := ui.NewTester(u.settingsView, 980, 700)
 	styleTester(sa)

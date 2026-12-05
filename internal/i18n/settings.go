@@ -198,6 +198,8 @@ func init() {
 		"settings.shortcut_due":              "设置截止日期",
 		"settings.shortcut_reminder":         "设置提醒",
 		"settings.shortcut_delete":           "删除任务",
+		"settings.shortcut_back":             "上一个任务",
+		"settings.shortcut_forward":          "下一个任务",
 		"settings.off":                       "关闭",
 		"settings.on":                        "开启",
 	}
@@ -398,6 +400,8 @@ func init() {
 		"settings.shortcut_due":              "Set due date",
 		"settings.shortcut_reminder":         "Set reminder",
 		"settings.shortcut_delete":           "Delete task",
+		"settings.shortcut_back":             "Previous task",
+		"settings.shortcut_forward":          "Next task",
 		"settings.off":                       "Off",
 		"settings.on":                        "On",
 	}

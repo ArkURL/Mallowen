@@ -67,8 +67,9 @@ type uiApp struct {
 	boardMode       bool
 	subtaskOpen     bool
 	confirmDelete   bool
-	menuOpen        bool
 	settingsSection string
+	navBack         []string
+	navForward      []string
 
 	draftTitle string
 	draftFor   string
@@ -222,7 +223,6 @@ func (u *uiApp) syncDrafts() {
 	u.docFor = sel
 	u.subtaskOpen = false
 	u.confirmDelete = false
-	u.menuOpen = false
 	u.tagOpen = false
 	u.tagDraft = ""
 	u.doc = richtext.NewDocument(richtext.NewText(""))
@@ -767,6 +767,12 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 			u.shell.SetLeftExpanded(!u.shell.LeftExpanded())
 		}
 	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
+		u.goBack(ctx)
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
+		u.goForward(ctx)
+	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, func() {
 		if u.app.SelectedTodo == "" {
 			return
@@ -1013,6 +1019,113 @@ func (u *uiApp) content(c *ui.Context) {
 
 // toggleDone completes or restores a todo. Completing shows a toast with an
 // undo action, since the row leaves the list.
+const navDepth = 50
+
+// locateTodo finds a todo by id even when the current view does not list it.
+func (u *uiApp) locateTodo(id string) *domain.Todo {
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].ID == id && u.app.AllTodos[i].DeletedAt == 0 {
+			return &u.app.AllTodos[i]
+		}
+	}
+	return nil
+}
+
+// revealTodo switches to a view that contains the todo, then selects it.
+func (u *uiApp) revealTodo(ctx context.Context, id string) bool {
+	t := u.locateTodo(id)
+	if t == nil {
+		return false
+	}
+	if u.app.Todo(id) == nil {
+		if err := u.app.SelectProject(ctx, t.ProjectID); err != nil {
+			u.fail(err)
+			return false
+		}
+		if u.app.Todo(id) == nil {
+			return false
+		}
+	}
+	if err := u.app.SelectTodo(ctx, id); err != nil {
+		u.fail(err)
+		return false
+	}
+	u.outline.Open.Add(id)
+	u.draftFor = ""
+	return true
+}
+
+// openTodo selects a todo and records the previous one, clearing any forward
+// history: the user started a new path.
+// reminderFor is the time the row menu sets a reminder at: the selected
+// todo's draft time, or an hour from now for a todo that is not open.
+func (u *uiApp) reminderFor(id string) time.Time {
+	if u.app.SelectedTodo == id && u.reminderAt.After(time.Now()) {
+		return u.reminderAt
+	}
+	return time.Now().Add(time.Hour).Truncate(time.Minute)
+}
+
+func (u *uiApp) openTodo(ctx context.Context, id string) {
+	if id == "" {
+		return
+	}
+	if id == u.app.SelectedTodo {
+		return
+	}
+	prev := u.app.SelectedTodo
+	if !u.revealTodo(ctx, id) {
+		return
+	}
+	if prev != "" {
+		u.navBack = append(u.navBack, prev)
+		if len(u.navBack) > navDepth {
+			u.navBack = u.navBack[len(u.navBack)-navDepth:]
+		}
+	}
+	u.navForward = nil
+}
+
+// goBack opens the todo visited before the current one, skipping any that
+// were deleted or hidden since.
+func (u *uiApp) goBack(ctx context.Context) {
+	for len(u.navBack) > 0 {
+		id := u.navBack[len(u.navBack)-1]
+		u.navBack = u.navBack[:len(u.navBack)-1]
+		if u.locateTodo(id) == nil {
+			continue
+		}
+		cur := u.app.SelectedTodo
+		if !u.revealTodo(ctx, id) {
+			continue
+		}
+		if cur != "" && cur != id {
+			u.navForward = append(u.navForward, cur)
+		}
+		return
+	}
+}
+
+// goForward returns to the todo the last Back left, until a new todo is
+// opened.
+func (u *uiApp) goForward(ctx context.Context) {
+	for len(u.navForward) > 0 {
+		id := u.navForward[len(u.navForward)-1]
+		u.navForward = u.navForward[:len(u.navForward)-1]
+		if u.locateTodo(id) == nil {
+			continue
+		}
+		cur := u.app.SelectedTodo
+		if !u.revealTodo(ctx, id) {
+			continue
+		}
+		if cur != "" && cur != id {
+			u.navBack = append(u.navBack, cur)
+		}
+		return
+	}
+}
+
 func (u *uiApp) toggleDone(c *ui.Context, id string) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
@@ -1180,6 +1293,19 @@ func (u *uiApp) board(c *ui.Context) {
 	})
 }
 
+// menuEntry adds a drawn-menu item with an icon and its label, keeping the
+// label for assistive technology and the keys typed to reach it.
+func menuEntry(m *ui.Menu, id, label string, icon func() *ui.SVG) *ui.MenuItem {
+	it := m.Item(label).ID(id)
+	it.Content(func(x ui.MenuItemContent) {
+		ui.Row(x.Context).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+			components.Icon(x.Context, icon).Size(13, 13).TextColor(x.Text)
+			ui.Text(x.Context, label).FontSize(12).TextColor(x.Text)
+		})
+	})
+	return it
+}
+
 func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
@@ -1192,29 +1318,47 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 		row.Grow(1)
 	}
 	row.OnClick(func() {
-		if err := u.app.SelectTodo(ctx, id); err != nil {
-			u.fail(err)
-		}
-		u.outline.Open.Add(id)
+		u.openTodo(ctx, id)
 	})
 	if id == u.app.SelectedTodo {
 		row.Background(c.Theme().Accent.Alpha(0.10))
 	} else if row.Hovered() {
 		row.Background(c.Theme().Surface)
 	}
-	row.ContextMenu(func(m *ui.Menu) {
-		if m.Item(u.t("app.add_subtask")).Chosen() {
-			_ = u.app.SelectTodo(ctx, id)
+	row.PopoverMenu(func(m *ui.Menu) {
+		if done {
+			if menuEntry(m, "toggle", u.t("app.mark_undone"), lucide.RotateCcw).Shortcut(ui.Cmd, ui.KeyEnter).Chosen() {
+				u.toggleDone(c, id)
+			}
+		} else if menuEntry(m, "toggle", u.t("app.mark_done"), lucide.Check).Shortcut(ui.Cmd, ui.KeyEnter).Chosen() {
+			u.toggleDone(c, id)
+		}
+		if menuEntry(m, "subtask", u.t("app.add_subtask"), lucide.ListPlus).Chosen() {
+			u.openTodo(ctx, id)
 			u.subtaskOpen = true
 			u.draftFor = ""
 		}
-		if m.Item(u.t("app.delete_task")).Chosen() {
+		if u.app.ReminderFor(id) != nil {
+			if menuEntry(m, "reminder", u.t("app.clear_reminder"), lucide.BellOff).Shortcut(ui.Cmd, ui.KeyR).Chosen() {
+				if err := u.app.ClearReminder(ctx, id); err != nil {
+					u.fail(err)
+				}
+				u.draftFor = ""
+			}
+		} else if menuEntry(m, "reminder", u.t("app.add_reminder"), lucide.Bell).Shortcut(ui.Cmd, ui.KeyR).Chosen() {
+			if err := u.app.SetReminder(ctx, id, u.reminderFor(id)); err != nil {
+				u.fail(err)
+			}
+			u.draftFor = ""
+		}
+		m.Separator()
+		if menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash).Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
 			if u.app.Settings.ConfirmDelete {
 				u.confirmDelete = true
 				_ = u.app.SelectTodo(ctx, id)
 				u.draftFor = ""
-			} else {
-				_ = u.app.DeleteTodo(ctx, id)
+			} else if err := u.app.DeleteTodo(ctx, id); err != nil {
+				u.fail(err)
 			}
 		}
 	})
@@ -1328,31 +1472,24 @@ func (u *uiApp) detail(c *ui.Context) {
 			ui.Spacer(c)
 			if t != nil {
 				more := u.iconButton(c, lucide.Ellipsis, u.t("app.more"))
-				if more.Clicked() {
-					u.menuOpen = !u.menuOpen
-				}
-				ui.Popover(c, more, &u.menuOpen, func() {
-					ui.Column(c).Padding(6).Gap(2).Children(func() {
-						if ui.Button(c, u.t("app.test_reminder")).Clicked() {
-							u.menuOpen = false
-							if err := u.app.TestReminder(ctx, t.ID); err != nil {
-								u.fail(err)
-							} else {
-								u.app.Status = "status.test_sent"
-							}
+				more.PopoverMenuButton(func(m *ui.Menu) {
+					if m.Item(u.t("app.test_reminder")).ID("test").Chosen() {
+						if err := u.app.TestReminder(ctx, t.ID); err != nil {
+							u.fail(err)
+						} else {
+							u.app.Status = "status.test_sent"
 						}
-						if ui.Button(c, u.t("app.delete_task")).Clicked() {
-							u.menuOpen = false
-							if u.app.Settings.ConfirmDelete {
-								u.confirmDelete = true
-							} else {
-								if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-									u.fail(err)
-								}
-								u.draftFor = ""
-							}
+					}
+					m.Separator()
+					if m.Item(u.t("app.delete_task")).ID("delete").Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
+						if u.app.Settings.ConfirmDelete {
+							u.confirmDelete = true
+						} else if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+							u.fail(err)
+						} else {
+							u.draftFor = ""
 						}
-					})
+					}
 				})
 			}
 			if t != nil {
@@ -1469,18 +1606,37 @@ func (u *uiApp) detail(c *ui.Context) {
 					in.OnSubmit(func() { u.addSubtask(t.ID) })
 				}
 				if u.confirmDelete {
-					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-						ui.Text(c, u.t("app.confirm_delete")).FontSize(11).Grow(1)
-						if ui.Button(c, u.t("app.delete_task")).Clicked() {
-							u.confirmDelete = false
-							if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-								u.fail(err)
-							}
-							u.draftFor = ""
-						}
-						if ui.Button(c, u.t("app.cancel")).Clicked() {
-							u.confirmDelete = false
-						}
+					danger := c.Theme().Danger
+					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(10).Gap(9).Radius(9).Background(danger.Alpha(0.07)).Border(1, danger.Alpha(0.22))
+					card.Children(func() {
+						ui.Row(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
+							bubble := ui.Column(c).Width(26).Height(26).Center().Radius(13).Background(danger.Alpha(0.14))
+							bubble.Children(func() {
+								components.Icon(c, lucide.Trash).Size(13, 13).TextColor(danger)
+							})
+							ui.Column(c).Grow(1).Gap(1).Children(func() {
+								ui.Text(c, u.t("app.delete_confirm_title")).FontSize(12).Bold()
+								ui.Text(c, u.t("app.delete_confirm_sub")).FontSize(10).TextColor(c.Theme().TextMuted)
+							})
+						})
+						ui.Row(c).Gap(6).AlignSelf(ui.End).Children(func() {
+							cancel := ui.Row(c).Height(26).Padding(0, 10).Center().Radius(6).Background(c.Theme().Surface).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.cancel"))
+							cancel.Children(func() {
+								ui.Text(c, u.t("app.cancel")).FontSize(11)
+							})
+							cancel.OnClick(func() { u.confirmDelete = false })
+							del := ui.Row(c).Height(26).Padding(0, 10).Center().Radius(6).Background(danger).Cursor(ui.CursorPointer).Label(u.t("app.delete_forever"))
+							del.Children(func() {
+								ui.Text(c, u.t("app.delete_forever")).FontSize(11).TextColor(ui.Hex("#ffffff"))
+							})
+							del.OnClick(func() {
+								u.confirmDelete = false
+								if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
+									u.fail(err)
+								}
+								u.draftFor = ""
+							})
+						})
 					})
 				}
 
@@ -1495,8 +1651,8 @@ func (u *uiApp) detail(c *ui.Context) {
 				}
 				for _, cm := range u.app.Comments {
 					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Background(c.Theme().Surface).Radius(8).Border(1, c.Theme().Border)
-					card.ContextMenu(func(m *ui.Menu) {
-						if m.Item(u.t("app.delete_comment")).Chosen() {
+					card.PopoverMenu(func(m *ui.Menu) {
+						if menuEntry(m, "delete", u.t("app.delete_comment"), lucide.Trash).Danger().Chosen() {
 							if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
 								u.fail(err)
 							}

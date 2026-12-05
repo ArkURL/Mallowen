@@ -17,7 +17,10 @@ func TestRowClickSelectsAndCompletesWithUndo(t *testing.T) {
 	tt := ui.NewTester(u.previewView, 1340, 840)
 	styleTester(tt)
 
-	title := "确认深色模式的对比度"
+	if len(u.app.Todos) == 0 {
+		t.Fatal("no visible todos")
+	}
+	title := u.app.Todos[0].Title
 	rect, ok := tt.Find(title)
 	if !ok {
 		t.Fatalf("row %q not found", title)
