@@ -252,6 +252,10 @@ func (a *App) SelectTodo(ctx context.Context, id string) error {
 }
 
 func (a *App) AddProject(ctx context.Context, name string) error {
+	name = strings.TrimSpace(name)
+	if isInboxName(name) {
+		return errors.New("this name is reserved")
+	}
 	p, err := a.store.CreateProject(ctx, name)
 	if err != nil {
 		return err

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +51,11 @@ type uiApp struct {
 	activity         []app.Activity
 	activityToday    bool
 	activityProject  string
+	manageWin        *mygo.Window
+	manageTab        int
+	manageEditing    string
+	manageDraft      string
+	manageConfirm    string
 	completedRange   int
 	completedProject string
 
@@ -494,7 +498,7 @@ func (u *uiApp) navItem(c *ui.Context, view app.ViewMode, icon func() *ui.SVG, l
 	})
 }
 
-func projectDot(c *ui.Context, i int) ui.Element {
+func projectDot(c *ui.Context, id string) ui.Element {
 	colors := []ui.Color{
 		c.Theme().Accent,
 		ui.Hex("#b07923"),
@@ -502,7 +506,11 @@ func projectDot(c *ui.Context, i int) ui.Element {
 		ui.Hex("#a34f68"),
 		c.Theme().TextMuted,
 	}
-	return ui.Column(c).Width(7).Height(7).Radius(4).Background(colors[i%len(colors)])
+	sum := 0
+	for _, r := range id {
+		sum = (sum*31 + int(r)) % 100000
+	}
+	return ui.Column(c).Width(7).Height(7).Radius(4).Background(colors[sum%len(colors)])
 }
 
 func (u *uiApp) chip(c *ui.Context, icon func() *ui.SVG, text string, accent bool) ui.Element {
@@ -696,7 +704,7 @@ func (u *uiApp) left(c *ui.Context) {
 		if visibleProjects == 0 {
 			ui.Text(c, u.t("app.no_projects")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(0, 8)
 		}
-		for i, p := range u.app.Projects {
+		for _, p := range u.app.Projects {
 			if p.Name == "Inbox" || p.Name == "收件箱" {
 				continue
 			}
@@ -706,7 +714,7 @@ func (u *uiApp) left(c *ui.Context) {
 			}
 			item.Children(func() {
 				if u.app.Settings.ShowProjectColors {
-					projectDot(c, i)
+					projectDot(c, p.ID)
 				}
 				if p.ID == u.app.SelectedProject && u.app.View == app.ViewProject {
 					ui.Text(c, p.Name).FontSize(12).Bold()
@@ -734,6 +742,13 @@ func (u *uiApp) left(c *ui.Context) {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
 			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)
 		})
+		manage := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
+		manage.Children(func() {
+			components.Icon(c, lucide.FolderCog).Size(14, 14).TextColor(c.Theme().TextMuted)
+			ui.Text(c, u.t("app.manage")).FontSize(12)
+			ui.Spacer(c)
+		})
+		manage.OnClick(u.openManage)
 		activity := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
 		activity.Children(func() {
 			components.Icon(c, lucide.FileClock).Size(14, 14).TextColor(c.Theme().TextMuted)
@@ -1414,25 +1429,7 @@ func tagColor(c *ui.Context, name string) ui.Color {
 }
 
 func (u *uiApp) allTags() []string {
-	counts := make(map[string]int)
-	for _, t := range u.app.AllTodos {
-		if t.DeletedAt != 0 {
-			continue
-		}
-		for _, tag := range domain.SplitTags(t.Tags) {
-			counts[tag]++
-		}
-	}
-	tags := make([]string, 0, len(counts))
-	for tag := range counts {
-		tags = append(tags, tag)
-	}
-	sort.Slice(tags, func(i, j int) bool {
-		if counts[tags[i]] != counts[tags[j]] {
-			return counts[tags[i]] > counts[tags[j]]
-		}
-		return tags[i] < tags[j]
-	})
+	tags := u.app.Tags()
 	if len(tags) > 24 {
 		tags = tags[:24]
 	}
@@ -1519,32 +1516,21 @@ type tagGroup struct {
 
 func (u *uiApp) tagGroups() []tagGroup {
 	byTag := make(map[string][]string)
-	order := make([]string, 0)
 	for _, t := range u.app.Todos {
 		tag := ""
 		if tags := domain.SplitTags(t.Tags); len(tags) > 0 {
 			tag = tags[0]
 		}
-		if _, ok := byTag[tag]; !ok {
-			order = append(order, tag)
-		}
 		byTag[tag] = append(byTag[tag], t.ID)
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		if order[i] == "" {
-			return false
+	out := make([]tagGroup, 0, len(byTag))
+	for _, tag := range u.app.Tags() {
+		if ids := byTag[tag]; len(ids) > 0 {
+			out = append(out, tagGroup{tag: tag, ids: ids})
 		}
-		if order[j] == "" {
-			return true
-		}
-		if len(byTag[order[i]]) != len(byTag[order[j]]) {
-			return len(byTag[order[i]]) > len(byTag[order[j]])
-		}
-		return order[i] < order[j]
-	})
-	out := make([]tagGroup, 0, len(order))
-	for _, tag := range order {
-		out = append(out, tagGroup{tag: tag, ids: byTag[tag]})
+	}
+	if ids := byTag[""]; len(ids) > 0 {
+		out = append(out, tagGroup{tag: "", ids: ids})
 	}
 	return out
 }

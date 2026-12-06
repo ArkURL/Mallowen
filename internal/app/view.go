@@ -162,9 +162,13 @@ func (a *App) OpenView(ctx context.Context, view ViewMode) error {
 	return a.Reload(ctx)
 }
 
+func isInboxName(name string) bool {
+	return name == "Inbox" || name == "收件箱"
+}
+
 func (a *App) inboxID() string {
 	for _, p := range a.Projects {
-		if p.Name == "Inbox" || p.Name == "收件箱" {
+		if isInboxName(p.Name) {
 			return p.ID
 		}
 	}

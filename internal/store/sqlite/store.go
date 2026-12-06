@@ -169,6 +169,145 @@ func (s *Store) CreateProject(ctx context.Context, name string) (domain.Project,
 	return p, nil
 }
 
+var projectFields = map[string]string{
+	"name":  "name",
+	"rank":  "rank",
+	"color": "color",
+}
+
+// UpdateProject changes one editable field of a project.
+func (s *Store) UpdateProject(ctx context.Context, id, field, value string) error {
+	col, ok := projectFields[field]
+	if !ok {
+		return fmt.Errorf("unknown project field %q", field)
+	}
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE project SET " + col + " = ?, updated_at = ? WHERE id = ?",
+		Args: []any{value, time.Now().UnixMicro(), id},
+	}}
+	stmts = append(stmts, s.record("project", id, field, value)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// SetProjectRanks gives the projects ranks in the order of ids, so the
+// sidebar shows them in that order.
+func (s *Store) SetProjectRanks(ctx context.Context, ids []string) error {
+	now := time.Now().UnixMicro()
+	last := ""
+	stmts := make([]mysqlite.Statement, 0, len(ids)*2)
+	for _, id := range ids {
+		rank := domain.RankAfter(last)
+		last = rank
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE project SET rank = ?, updated_at = ? WHERE id = ?",
+			Args: []any{rank, now, id},
+		})
+		stmts = append(stmts, s.record("project", id, "rank", rank)...)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// DeleteProject soft-deletes a project and moves its live todos to moveTo,
+// keeping their tree and comments.
+func (s *Store) DeleteProject(ctx context.Context, id, moveTo string) error {
+	rows, err := s.db.Query(ctx, "SELECT id FROM todo WHERE project_id = ? AND deleted_at = 0", id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2+2)
+	for _, r := range rows.Values {
+		tid := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET project_id = ?, updated_at = ? WHERE id = ?",
+			Args: []any{moveTo, now, tid},
+		})
+		stmts = append(stmts, s.record("todo", tid, "project_id", moveTo)...)
+	}
+	stmts = append(stmts, mysqlite.Statement{
+		SQL:  "UPDATE project SET deleted_at = ?, updated_at = ? WHERE id = ?",
+		Args: []any{now, now, id},
+	})
+	stmts = append(stmts, s.record("project", id, "deleted_at", now)...)
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// RenameTag replaces a tag on every live todo, merging it with a tag of the
+// new name that already exists.
+func (s *Store) RenameTag(ctx context.Context, old, new string) error {
+	rows, err := s.db.Query(ctx, "SELECT id, tags FROM todo WHERE deleted_at = 0")
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2)
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		tags := domain.SplitTags(asString(r[1]))
+		changed := false
+		for i, tag := range tags {
+			if tag == old {
+				tags[i] = new
+				changed = true
+			}
+		}
+		if !changed {
+			continue
+		}
+		value := domain.JoinTags(domain.SplitTags(domain.JoinTags(tags)))
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET tags = ?, updated_at = ? WHERE id = ?",
+			Args: []any{value, now, id},
+		})
+		stmts = append(stmts, s.record("todo", id, "tags", value)...)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// DeleteTag removes a tag from every live todo.
+func (s *Store) DeleteTag(ctx context.Context, tag string) error {
+	rows, err := s.db.Query(ctx, "SELECT id, tags FROM todo WHERE deleted_at = 0")
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2)
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		tags := domain.SplitTags(asString(r[1]))
+		kept := make([]string, 0, len(tags))
+		for _, existing := range tags {
+			if existing != tag {
+				kept = append(kept, existing)
+			}
+		}
+		if len(kept) == len(tags) {
+			continue
+		}
+		value := domain.JoinTags(kept)
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET tags = ?, updated_at = ? WHERE id = ?",
+			Args: []any{value, now, id},
+		})
+		stmts = append(stmts, s.record("todo", id, "tags", value)...)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) ListTodos(ctx context.Context, projectID string) ([]domain.Todo, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, project_id, parent_id, rank, title, note_md, tags, status, priority,
 		due_at, start_at, completed_at, archived_at, created_at, updated_at

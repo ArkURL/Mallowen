@@ -317,6 +317,14 @@ func TestPreview(t *testing.T) {
 	styleTester(cv)
 	savePreview(t, cv, "/tmp/mallowen-completed.png")
 
+	um := previewUI(t)
+	mp := ui.NewTester(um.manageView, 640, 700)
+	styleTester(mp)
+	savePreview(t, mp, "/tmp/mallowen-manage-projects.png")
+	um.manageTab = 1
+	mp.Frame()
+	savePreview(t, mp, "/tmp/mallowen-manage-tags.png")
+
 	u6 := previewUI(t)
 	sv := ui.NewTester(u6.previewView, 1340, 840)
 	styleTester(sv)

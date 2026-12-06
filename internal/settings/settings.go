@@ -28,6 +28,7 @@ type Settings struct {
 	CompleteBehavior  string            `json:"complete_behavior"` // archive, keep
 	DefaultPriority   int               `json:"default_priority"`
 	Shortcuts         map[string]string `json:"shortcuts"`
+	TagOrder          []string          `json:"tag_order"`
 }
 
 func Default() Settings {

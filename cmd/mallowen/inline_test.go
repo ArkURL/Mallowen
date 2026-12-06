@@ -204,3 +204,16 @@ func TestTagPickerReusesExistingTag(t *testing.T) {
 		t.Fatalf("tags = %q, want 设置", todo.Tags)
 	}
 }
+func TestManageViewRenders(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.manageView, 640, 700)
+	styleTester(tt)
+	if !tt.HasText("管理") || !tt.HasText("产品发布") {
+		t.Fatalf("manage project view: %q", tt.Texts())
+	}
+	u.manageTab = 1
+	tt.Frame()
+	if !tt.HasText("设计") {
+		t.Fatalf("manage tag view: %q", tt.Texts())
+	}
+}
