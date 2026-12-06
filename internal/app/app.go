@@ -263,6 +263,25 @@ func (a *App) AddProject(ctx context.Context, name string) error {
 	return a.Reload(ctx)
 }
 
+// MoveToProject moves a todo and its subtasks into another project. Moving
+// a task out of the Inbox is how a capture gets organized.
+func (a *App) MoveToProject(ctx context.Context, todoID, projectID string) error {
+	if todoID == "" || projectID == "" {
+		return errors.New("missing todo or project")
+	}
+	if a.Project(projectID) == nil {
+		return errors.New("unknown project")
+	}
+	if err := a.store.MoveTodoToProject(ctx, todoID, projectID); err != nil {
+		return err
+	}
+	if a.SelectedTodo == todoID && (a.View == ViewInbox || a.View == ViewProject) && projectID != a.SelectedProject {
+		a.SelectedTodo = ""
+	}
+	a.Status = "status.moved"
+	return a.Reload(ctx)
+}
+
 func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, error) {
 	projectID := a.SelectedProject
 	if parentID == "" && a.View != ViewProject && a.Settings.DefaultProject != "" {

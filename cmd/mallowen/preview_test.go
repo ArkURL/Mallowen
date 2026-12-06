@@ -192,6 +192,9 @@ func TestPreview(t *testing.T) {
 	styleTester(bt)
 	savePreview(t, bt, "/tmp/mallowen-board.png")
 	u.groupByTag = false
+	ib := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(ib)
+	savePreview(t, ib, "/tmp/mallowen-inbox.png")
 
 	u.app.OpenView(context.Background(), app.ViewToday)
 	if len(u.app.Todos) > 0 {
@@ -268,4 +271,11 @@ func TestPreview(t *testing.T) {
 	et := ui.NewTester(eu.previewView, 1340, 840)
 	styleTester(et)
 	savePreview(t, et, "/tmp/mallowen-empty.png")
+
+	if err := ea.OpenView(ctx, app.ViewInbox); err != nil {
+		t.Fatal(err)
+	}
+	ei := ui.NewTester(eu.previewView, 1340, 840)
+	styleTester(ei)
+	savePreview(t, ei, "/tmp/mallowen-inbox-empty.png")
 }

@@ -116,16 +116,6 @@
     background: var(--sidebar); border-right: 1px solid var(--line);
     display: flex; flex-direction: column; min-height: 0; padding: 16px 12px 13px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; padding: 0 6px 15px; }
-  .mark {
-    width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center;
-    background: linear-gradient(145deg, var(--accent), var(--accent-2));
-    color: #fff; font-size: 13px; font-weight: 750; letter-spacing: -.04em;
-    box-shadow: 0 4px 12px var(--accent-soft);
-  }
-  body.dark .mark { color: #10231d; }
-  .brand-name { font-size: 14px; font-weight: 650; letter-spacing: -.01em; line-height: 1.1; }
-  .brand-sub { font-size: 9.5px; color: var(--muted); margin-top: 3px; letter-spacing: .06em; text-transform: uppercase; }
   .search {
     display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 9px;
     margin-bottom: 14px; border-radius: 8px; border: 1px solid transparent;
@@ -450,6 +440,7 @@
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2z"/></symbol>
   <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
   <symbol id="i-today" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M12 14h4"/></symbol>
   <symbol id="i-upcoming" viewBox="0 0 24 24"><path d="M8 2v4M16 2v4"/><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></symbol>
@@ -493,10 +484,6 @@
     <div class="window app">
       <aside class="sidebar">
         <div class="traffic"><i></i><i></i><i></i></div>
-        <div class="brand">
-          <div class="mark">M</div>
-          <div class="brand-name">Mallowen</div>
-        </div>
         <div class="search"><svg class="icon"><use href="#i-search"/></svg><span>搜索任务、项目、评论</span></div>
         <nav class="nav">
           <div class="nav-item active"><svg class="icon"><use href="#i-today"/></svg><span>今天</span><span class="count">8</span></div>
@@ -630,6 +617,10 @@
           <div class="tag-row">
             <span class="tag-chip">设计 <button aria-label="移除标签">×</button></span>
             <span class="tag-chip add">+ 标签</span>
+          </div>
+          <div class="schedule-row" style="margin-bottom:12px">
+            <svg class="icon"><use href="#i-folder"/></svg>
+            <select style="flex:1"><option>收件箱</option><option>产品发布</option><option>个人</option></select>
           </div>
           <div class="section-title schedule-title">
             <span>日程</span>

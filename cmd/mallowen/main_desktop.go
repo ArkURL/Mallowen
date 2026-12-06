@@ -602,14 +602,7 @@ func (u *uiApp) iconButton(c *ui.Context, icon func() *ui.SVG, label string) ui.
 func (u *uiApp) left(c *ui.Context) {
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(top, 12, 12, 12).Gap(4).Children(func() {
-		ui.Row(c).Gap(9).Padding(0, 6, 10, 6).Children(func() {
-			mark := ui.Column(c).Width(28).Height(28).Center().Radius(8).Background(c.Theme().Accent)
-			mark.Children(func() {
-				ui.Text(c, "M").FontSize(13).Bold().TextColor(c.Theme().AccentText)
-			})
-			ui.Text(c, "Mallowen").FontSize(14).Bold()
-		})
+	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(top+4, 12, 12, 12).Gap(4).Children(func() {
 		field := ui.SearchField(c, &u.search).AlignSelf(ui.Stretch).Height(30).Label(u.t("app.search")).Placeholder(u.t("app.search"))
 		if u.focusSearch {
 			field.AutoFocus()
@@ -909,7 +902,7 @@ func (u *uiApp) content(c *ui.Context) {
 				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
 			})
 			ui.Spacer(c)
-			if u.app.View == app.ViewProject || u.app.View == app.ViewInbox {
+			if (u.app.View == app.ViewProject || u.app.View == app.ViewInbox) && len(u.app.Todos) > 0 {
 				group := ui.Row(c).Height(24).Padding(0, 8).Gap(4).Radius(6).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.group"))
 				if u.groupByTag {
 					group.Background(c.Theme().Accent.Alpha(0.12))
@@ -984,6 +977,9 @@ func (u *uiApp) content(c *ui.Context) {
 				icon = lucide.Search
 			case app.ViewToday:
 				icon = lucide.CalendarDays
+			case app.ViewInbox:
+				empty = u.t("app.inbox_empty")
+				hint = u.t("app.inbox_empty_hint")
 			}
 			ui.Column(c).Grow(1).Center().Gap(7).Children(func() {
 				components.Icon(c, icon).Size(30, 30).TextColor(c.Theme().TextMuted.Alpha(0.6))
@@ -1306,6 +1302,33 @@ func menuEntry(m *ui.Menu, id, label string, icon func() *ui.SVG) *ui.MenuItem {
 	return it
 }
 
+// projectLabel shows the Inbox project in the app's language.
+func (u *uiApp) projectLabel(p domain.Project) string {
+	if p.Name == "Inbox" || p.Name == "收件箱" {
+		return u.t("app.inbox")
+	}
+	return p.Name
+}
+
+// projectSubmenu lists the projects a todo can move to, with the current
+// one marked, so an Inbox capture can be filed.
+func (u *uiApp) projectSubmenu(c *ui.Context, m *ui.Menu, t domain.Todo) {
+	m.Submenu(u.t("app.move_to_project"), func(sub *ui.Menu) {
+		for _, p := range u.app.Projects {
+			p := p
+			label := u.projectLabel(p)
+			if sub.Item(label).ID("move-" + p.ID).Radio(t.ProjectID == p.ID).Chosen() {
+				if err := u.app.MoveToProject(context.Background(), t.ID, p.ID); err != nil {
+					u.fail(err)
+				} else {
+					c.Toast(u.tf("status.moved_to", label))
+				}
+				u.draftFor = ""
+			}
+		}
+	})
+}
+
 func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
@@ -1351,6 +1374,7 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 			}
 			u.draftFor = ""
 		}
+		u.projectSubmenu(c, m, *t)
 		m.Separator()
 		if menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash).Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
 			if u.app.Settings.ConfirmDelete {
@@ -1480,6 +1504,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							u.app.Status = "status.test_sent"
 						}
 					}
+					u.projectSubmenu(c, m, *t)
 					m.Separator()
 					if m.Item(u.t("app.delete_task")).ID("delete").Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
 						if u.app.Settings.ConfirmDelete {
@@ -1540,6 +1565,38 @@ func (u *uiApp) detail(c *ui.Context) {
 				if u.tagOpen {
 					in := ui.TextInput(c, &u.tagDraft).Height(28).AlignSelf(ui.Stretch).Placeholder(u.t("app.tag_hint"))
 					in.OnSubmit(func() { u.addTag(t.ID) })
+				}
+
+				if len(u.app.Projects) > 1 {
+					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+						components.Icon(c, lucide.Folder).Size(13, 13).TextColor(c.Theme().TextMuted)
+						names := make([]string, 0, len(u.app.Projects))
+						ids := make([]string, 0, len(u.app.Projects))
+						selected := ""
+						for _, p := range u.app.Projects {
+							label := u.projectLabel(p)
+							names = append(names, label)
+							ids = append(ids, p.ID)
+							if p.ID == t.ProjectID {
+								selected = label
+							}
+						}
+						sel := ui.Select(c, &selected, names).Grow(1).Label(u.t("app.project"))
+						if sel.Changed() {
+							for i, name := range names {
+								if name != selected {
+									continue
+								}
+								if err := u.app.MoveToProject(ctx, t.ID, ids[i]); err != nil {
+									u.fail(err)
+								} else {
+									c.Toast(u.tf("status.moved_to", name))
+								}
+								break
+							}
+							u.draftFor = ""
+						}
+					})
 				}
 
 				ui.Divider(c)

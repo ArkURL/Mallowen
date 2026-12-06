@@ -77,7 +77,7 @@ func TestRowMenu(t *testing.T) {
 		t.Fatalf("row %q not found", title)
 	}
 	tt.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
-	want := []string{"标记完成", "添加子任务", "设置提醒", "-", "删除任务"}
+	want := []string{"标记完成", "添加子任务", "设置提醒", "移动到项目", "-", "删除任务"}
 	got := tt.Menu()
 	if len(got) != len(want) {
 		t.Fatalf("menu = %v, want %v", got, want)
@@ -110,7 +110,7 @@ func TestDetailMoreMenu(t *testing.T) {
 		t.Fatalf("open detail menu: %v", err)
 	}
 	got := tt.Menu()
-	want := []string{"测试提醒（5 秒）", "-", "删除任务"}
+	want := []string{"测试提醒（5 秒）", "移动到项目", "-", "删除任务"}
 	if len(got) != len(want) {
 		t.Fatalf("menu = %v, want %v", got, want)
 	}
@@ -120,4 +120,41 @@ func TestDetailMoreMenu(t *testing.T) {
 		}
 	}
 	tt.CloseMenu()
+}
+func TestRowMenuMovesToProject(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+
+	if len(u.app.Todos) == 0 {
+		t.Fatal("no visible todos")
+	}
+	todo := u.app.Todos[0]
+	var target string
+	for _, p := range u.app.Projects {
+		if p.ID != todo.ProjectID {
+			target = p.Name
+			break
+		}
+	}
+	if target == "" {
+		t.Fatal("no target project")
+	}
+	rect, ok := tt.Find(todo.Title)
+	if !ok {
+		t.Fatalf("row %q not found", todo.Title)
+	}
+	tt.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
+	id := todo.ID
+	if err := tt.ChooseMenuItem("移动到项目", target); err != nil {
+		t.Fatalf("move: %v", err)
+	}
+	moved := u.app.Todo(id)
+	if moved == nil {
+		t.Fatal("moved todo is missing from the view")
+	}
+	if got := u.app.Project(moved.ProjectID); got == nil || got.Name != target {
+		t.Fatalf("project = %+v, want %q", got, target)
+	}
 }

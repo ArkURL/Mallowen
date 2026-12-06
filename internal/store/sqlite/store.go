@@ -313,6 +313,36 @@ func (s *Store) MoveTodo(ctx context.Context, id, parentID, rank string) error {
 	return err
 }
 
+// MoveTodoToProject changes the project of a todo and its descendants, and
+// detaches the todo from its parent so it becomes a root of the new project.
+func (s *Store) MoveTodoToProject(ctx context.Context, id, projectID string) error {
+	rows, err := s.db.Query(ctx, `WITH RECURSIVE tree(id) AS (
+		SELECT id FROM todo WHERE id = ?
+		UNION ALL
+		SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id
+	) SELECT id FROM tree`, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2+2)
+	for _, r := range rows.Values {
+		rid := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET project_id = ?, updated_at = ? WHERE id = ?",
+			Args: []any{projectID, now, rid},
+		})
+		stmts = append(stmts, s.record("todo", rid, "project_id", projectID)...)
+	}
+	stmts = append(stmts, mysqlite.Statement{
+		SQL:  "UPDATE todo SET parent_id = '', updated_at = ? WHERE id = ?",
+		Args: []any{now, id},
+	})
+	stmts = append(stmts, s.record("todo", id, "parent_id", "")...)
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 	rows, err := s.db.Query(ctx, `WITH RECURSIVE tree(id) AS (
 		SELECT id FROM todo WHERE id = ?

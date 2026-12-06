@@ -42,7 +42,8 @@ desktop shell. Mallowen goes the other way:
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
 - Today and Inbox smart views; Upcoming shows a seven-day strip with a per-day agenda
 - Global search across todo titles, notes and comments
-- Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder or delete
+- Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder, move it to a project or delete
+- Inbox holds uncategorized captures; “Move to project” files a task and its subtasks into a project
 - Completing a task can be undone from a snackbar; ⌘[ and ⌘] move back and forward between opened tasks
 - An activity window for creates, completions, edits, deletes, comments and reminders, filtered by today or project
 - Tags: up to four per task, added or removed in the detail panel; projects and Inbox can group tasks into tag columns
