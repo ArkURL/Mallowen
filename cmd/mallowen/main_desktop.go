@@ -752,7 +752,7 @@ func (u *uiApp) left(c *ui.Context) {
 				u.upcomingDay = 0
 				u.app.QuickDue = time.Time{}
 			})
-		}).Grow(1)
+		}).Grow(1).Shrink(1)
 
 		ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Children(func() {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
@@ -2253,6 +2253,7 @@ func main() {
 		}
 		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
 		u.list.MoveAnimation = &ui.Snappy
+		u.projectList.MoveAnimation = &ui.Snappy
 		u.md.LoadImage = u.loadImage
 		u.applyTheme()
 

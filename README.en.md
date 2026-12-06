@@ -44,7 +44,7 @@ desktop shell. Mallowen goes the other way:
 - Global search across todo titles, notes and comments
 - Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder, move it to a project or delete
 - Inbox holds uncategorized captures; “Move to project” files a task and its subtasks into a project
-- Drag projects in the sidebar to reorder them
+- Drag projects in the sidebar to reorder them; dragging near the edges scrolls the list
 - A Manage window for creating, renaming, deleting and reordering projects and tags; deleting a project moves its tasks to Inbox
 - The Completed view is hidden by default; enable it in Settings → Behavior. It filters by time range and project
 - Rebind shortcuts in Settings; menus show the new keys

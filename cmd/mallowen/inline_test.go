@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -251,4 +252,38 @@ func TestProjectDragReorder(t *testing.T) {
 	if len(names) < 2 || names[0] != "个人" {
 		t.Fatalf("order after drag = %v", names)
 	}
+}
+func TestProjectDragAutoScroll(t *testing.T) {
+	u := previewUI(t)
+	ctx := context.Background()
+	for i := 0; i < 24; i++ {
+		if err := u.app.AddProject(ctx, fmt.Sprintf("P%02d", i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	first, ok := tt.Find("产品发布")
+	if !ok {
+		t.Fatal("first project not found")
+	}
+	x := first.X + first.W/2
+	y := first.Y + first.H/2
+	tt.Move(x, y)
+	tt.Press(x, y)
+	time.Sleep(20 * time.Millisecond)
+	tt.Move(x, y+8)
+	// Hold past the list's bottom; it should scroll to reveal the end.
+	tt.Move(x, 730)
+	for i := 0; i < 12; i++ {
+		time.Sleep(25 * time.Millisecond)
+		tt.Frame()
+	}
+	tail, ok := tt.Find("P23")
+	if !ok || tail.Y > 710 {
+		t.Fatalf("auto-scroll did not reveal the end: %+v", tail)
+	}
+	tt.Release(x, 730)
+	tt.Frame()
 }
