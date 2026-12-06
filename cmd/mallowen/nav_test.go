@@ -158,3 +158,20 @@ func TestRowMenuMovesToProject(t *testing.T) {
 		t.Fatalf("project = %+v, want %q", got, target)
 	}
 }
+func TestInlineProjectInput(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	if err := tt.Click("新建项目"); err != nil {
+		t.Fatalf("click plus: %v", err)
+	}
+	if !u.newProjectOpen {
+		t.Fatal("plus did not open the project input")
+	}
+	tt.Frame()
+	if !tt.HasText("项目名称") {
+		t.Logf("texts: %q", tt.Texts())
+	}
+	savePreview(t, tt, "/tmp/mallowen-clicked-project.png")
+}

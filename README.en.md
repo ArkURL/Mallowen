@@ -44,6 +44,9 @@ desktop shell. Mallowen goes the other way:
 - Global search across todo titles, notes and comments
 - Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder, move it to a project or delete
 - Inbox holds uncategorized captures; “Move to project” files a task and its subtasks into a project
+- A Completed view lists finished tasks by completion time
+- Inline inputs (project, tag, subtask) focus themselves; Enter saves, Esc cancels
+- Completing and restoring play a system sound and animate the row, toggleable in settings
 - Completing a task can be undone from a snackbar; ⌘[ and ⌘] move back and forward between opened tasks
 - An activity window for creates, completions, edits, deletes, comments and reminders, filtered by today or project
 - Tags: up to four per task, added or removed in the detail panel; projects and Inbox can group tasks into tag columns

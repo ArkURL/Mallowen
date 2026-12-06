@@ -278,4 +278,50 @@ func TestPreview(t *testing.T) {
 	ei := ui.NewTester(eu.previewView, 1340, 840)
 	styleTester(ei)
 	savePreview(t, ei, "/tmp/mallowen-inbox-empty.png")
+
+	u3 := previewUI(t)
+	u3.newProjectOpen = true
+	u3.newProject = "新项目"
+	np := ui.NewTester(u3.previewView, 1340, 840)
+	styleTester(np)
+	savePreview(t, np, "/tmp/mallowen-newproject.png")
+
+	np.Frame()
+	u3.tagOpen = true
+	u3.tagDraft = "设计"
+	np.Frame()
+	savePreview(t, np, "/tmp/mallowen-taginput.png")
+
+	u4 := previewUI(t)
+	u4.newProjectOpen = true
+	npe := ui.NewTester(u4.previewView, 1340, 840)
+	styleTester(npe)
+	savePreview(t, npe, "/tmp/mallowen-newproject-empty.png")
+
+	u5 := previewUI(t)
+	if err := u5.app.OpenView(ctx, app.ViewCompleted); err != nil {
+		t.Fatal(err)
+	}
+	cv := ui.NewTester(u5.previewView, 1340, 840)
+	styleTester(cv)
+	savePreview(t, cv, "/tmp/mallowen-completed.png")
+
+	u6 := previewUI(t)
+	sv := ui.NewTester(u6.previewView, 1340, 840)
+	styleTester(sv)
+	sv.Frame()
+	u6.subtaskOpen = true
+	sv.Frame()
+	savePreview(t, sv, "/tmp/mallowen-subtask.png")
+
+	u7 := previewUI(t)
+	co := ui.NewTester(u7.previewView, 1340, 840)
+	styleTester(co)
+	co.Frame()
+	if len(u7.app.Todos) > 0 {
+		u7.completingID = u7.app.Todos[0].ID
+		u7.completingAt = time.Now().Add(-completeDuration / 2)
+		co.Frame()
+		savePreview(t, co, "/tmp/mallowen-completing.png")
+	}
 }

@@ -311,7 +311,9 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 			return "", err
 		}
 	}
-	a.SelectedTodo = t.ID
+	if parentID == "" {
+		a.SelectedTodo = t.ID
+	}
 	a.Status = "status.todo_added"
 	if err := a.Reload(ctx); err != nil {
 		return "", err

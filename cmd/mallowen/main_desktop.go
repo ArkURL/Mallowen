@@ -9,7 +9,9 @@ import (
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -70,6 +72,13 @@ type uiApp struct {
 	settingsSection string
 	navBack         []string
 	navForward      []string
+
+	completingID    string
+	completingAt    time.Time
+	completeGen     int
+	focusNewProject bool
+	focusTag        bool
+	focusSubtask    bool
 
 	draftTitle string
 	draftFor   string
@@ -225,6 +234,9 @@ func (u *uiApp) syncDrafts() {
 	u.confirmDelete = false
 	u.tagOpen = false
 	u.tagDraft = ""
+	u.focusNewProject = false
+	u.focusTag = false
+	u.focusSubtask = false
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -353,8 +365,8 @@ func (u *uiApp) addSubtask(parent string) {
 		return
 	}
 	u.newChild = ""
-	u.subtaskOpen = false
-	u.draftFor = ""
+	u.subtaskOpen = true
+	u.focusSubtask = true
 }
 
 func (u *uiApp) saveTitleNow(id, title string) {
@@ -623,22 +635,38 @@ func (u *uiApp) left(c *ui.Context) {
 			u.navItem(c, app.ViewToday, lucide.CalendarDays, u.t("app.today"), u.app.Count(app.ViewToday))
 			u.navItem(c, app.ViewUpcoming, lucide.CalendarRange, u.t("app.upcoming"), u.app.Count(app.ViewUpcoming))
 			u.navItem(c, app.ViewInbox, lucide.Inbox, u.t("app.inbox"), u.app.Count(app.ViewInbox))
+			u.navItem(c, app.ViewCompleted, lucide.CircleCheck, u.t("app.completed"), u.app.Count(app.ViewCompleted))
 		})
 
 		section := ui.Row(c).AlignSelf(ui.Stretch).Padding(16, 8, 4, 8)
 		section.Children(func() {
 			ui.Text(c, u.t("app.projects")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
 			ui.Spacer(c)
-			plus := ui.Button(c, "").Width(20).Height(20).Padding(0).Radius(5)
+			plus := ui.Button(c, "").Width(20).Height(20).Padding(0).Radius(5).Label(u.t("app.new_project"))
 			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().TextMuted) })
 			if plus.Clicked() {
 				u.newProjectOpen = !u.newProjectOpen
+				u.newProject = ""
+				u.focusNewProject = u.newProjectOpen
 			}
 		})
 		if u.newProjectOpen {
-			ui.Column(c).Padding(2, 6, 2, 6).AlignSelf(ui.Stretch).Children(func() {
+			ui.Column(c).Padding(2, 6, 2, 6).Gap(3).AlignSelf(ui.Stretch).Children(func() {
 				in := ui.TextInput(c, &u.newProject).Height(28).AlignSelf(ui.Stretch).Placeholder(u.t("app.project_name"))
+				if u.focusNewProject {
+					in.AutoFocus()
+					u.focusNewProject = false
+				}
+				in.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key != ui.KeyEscape {
+						return false
+					}
+					u.newProjectOpen = false
+					u.newProject = ""
+					return true
+				})
 				in.OnSubmit(u.addProject)
+				ui.Text(c, u.t("app.composer_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8)).Padding(1, 0)
 			})
 		}
 		visibleProjects := 0
@@ -715,6 +743,8 @@ func (u *uiApp) viewTitle() string {
 		return u.t("app.upcoming")
 	case app.ViewInbox:
 		return u.t("app.inbox")
+	case app.ViewCompleted:
+		return u.t("app.completed")
 	case app.ViewSearch:
 		return u.t("app.search_title")
 	default:
@@ -734,6 +764,8 @@ func (u *uiApp) viewSub() string {
 		return u.dateRange(days[0], days[6])
 	case app.ViewInbox:
 		return u.t("app.inbox_sub")
+	case app.ViewCompleted:
+		return u.t("app.completed_sub")
 	case app.ViewSearch:
 		return u.tf("app.search_sub", u.app.SearchResults(), u.app.SearchQuery)
 	default:
@@ -921,7 +953,7 @@ func (u *uiApp) content(c *ui.Context) {
 				group.OnClick(func() { u.groupByTag = !u.groupByTag })
 			}
 		})
-		if u.app.View != app.ViewSearch {
+		if u.app.View != app.ViewSearch && u.app.View != app.ViewCompleted {
 			if len(u.app.Todos) > 0 && (u.summaryOpen() > 0 || u.overdueCount() > 0) {
 				summary := ui.Row(c).Gap(7).AlignSelf(ui.Stretch)
 				summary.Children(func() {
@@ -980,6 +1012,10 @@ func (u *uiApp) content(c *ui.Context) {
 			case app.ViewInbox:
 				empty = u.t("app.inbox_empty")
 				hint = u.t("app.inbox_empty_hint")
+			case app.ViewCompleted:
+				empty = u.t("app.completed_empty")
+				hint = u.t("app.completed_empty_hint")
+				icon = lucide.CircleCheck
 			}
 			ui.Column(c).Grow(1).Center().Gap(7).Children(func() {
 				components.Icon(c, icon).Size(30, 30).TextColor(c.Theme().TextMuted.Alpha(0.6))
@@ -1122,21 +1158,43 @@ func (u *uiApp) goForward(ctx context.Context) {
 	}
 }
 
-func (u *uiApp) toggleDone(c *ui.Context, id string) {
-	ctx := context.Background()
-	t := u.app.Todo(id)
-	if t == nil {
+const (
+	completeDuration = 170 * time.Millisecond
+	soundComplete    = "/System/Library/Sounds/Tink.aiff"
+	soundUndo        = "/System/Library/Sounds/Pop.aiff"
+)
+
+// playSound plays a short system sound when the window is shown and sounds
+// are on; previews and tests stay quiet.
+func (u *uiApp) playSound(path string) {
+	if u.win == nil || !u.app.Settings.Sound {
 		return
 	}
-	if t.Done() {
-		if err := u.app.SetDone(ctx, id, false); err != nil {
-			u.fail(err)
+	go func() {
+		if runtime.GOOS == "darwin" {
+			if err := exec.Command("/usr/bin/afplay", path).Run(); err == nil {
+				return
+			}
 		}
-		return
+		mygo.Shell.Beep()
+	}()
+}
+
+func (u *uiApp) isDone(id string) bool {
+	for _, t := range u.app.AllTodos {
+		if t.ID == id {
+			return t.Status == 1
+		}
 	}
-	title := t.Title
-	if u.app.SelectedTodo == id {
-		u.app.SelectedTodo = ""
+	return false
+}
+
+// commitComplete marks the todo done. The fade the row plays before this
+// keeps the action visible, without making the data wait on a timer.
+func (u *uiApp) commitComplete(ctx context.Context, id string) {
+	t := u.locateTodo(id)
+	if t == nil || t.Status != 0 {
+		return
 	}
 	if err := u.app.SetDone(ctx, id, true); err != nil {
 		u.fail(err)
@@ -1146,15 +1204,88 @@ func (u *uiApp) toggleDone(c *ui.Context, id string) {
 	if u.activityWin != nil {
 		u.loadActivity()
 	}
-	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), func() {
-		if err := u.app.SetDone(context.Background(), id, false); err != nil {
+}
+
+// startComplete fades the row for a beat, then marks it done. The toast and
+// its undo appear at once, so the feedback does not wait for the fade.
+func (u *uiApp) startComplete(c *ui.Context, id, title string) {
+	if u.app.SelectedTodo == id {
+		u.app.SelectedTodo = ""
+		u.draftFor = ""
+	}
+	undo := func() {
+		if u.isDone(id) {
+			if err := u.app.SetDone(context.Background(), id, false); err != nil {
+				u.fail(err)
+			}
+			u.draftFor = ""
+			u.playSound(soundUndo)
+			if u.activityWin != nil {
+				u.loadActivity()
+			}
+			if u.win != nil {
+				u.win.Invalidate()
+			}
+			return
+		}
+		if u.completingID == id {
+			u.completeGen++
+			u.completingID = ""
+			if u.win != nil {
+				u.win.Invalidate()
+			}
+		}
+	}
+	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), undo)
+	u.playSound(soundComplete)
+
+	if u.win == nil {
+		u.commitComplete(context.Background(), id)
+		return
+	}
+	gen := u.completeGen + 1
+	u.completeGen = gen
+	u.completingID = id
+	u.completingAt = time.Now()
+	const steps = 10
+	for i := 1; i <= steps; i++ {
+		i := i
+		time.AfterFunc(completeDuration*time.Duration(i)/steps, func() {
+			if u.win == nil {
+				return
+			}
+			u.win.Update(func() {
+				if u.completeGen != gen {
+					return
+				}
+				if i == steps {
+					u.completingID = ""
+					u.commitComplete(context.Background(), id)
+				}
+			})
+		})
+	}
+}
+
+func (u *uiApp) toggleDone(c *ui.Context, id string) {
+	ctx := context.Background()
+	t := u.app.Todo(id)
+	if t == nil {
+		return
+	}
+	if t.Done() {
+		if err := u.app.SetDone(ctx, id, false); err != nil {
 			u.fail(err)
+			return
 		}
 		u.draftFor = ""
+		u.playSound(soundUndo)
 		if u.activityWin != nil {
 			u.loadActivity()
 		}
-	})
+		return
+	}
+	u.startComplete(c, id, t.Title)
 }
 
 func tagColor(c *ui.Context, name string) ui.Color {
@@ -1336,6 +1467,8 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 		return
 	}
 	done := t.Done()
+	completing := id == u.completingID
+	visualDone := done || completing
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
 	if fill {
 		row.Grow(1)
@@ -1343,7 +1476,17 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	row.OnClick(func() {
 		u.openTodo(ctx, id)
 	})
-	if id == u.app.SelectedTodo {
+	if completing {
+		p := float32(time.Since(u.completingAt)) / float32(completeDuration)
+		if p < 0 {
+			p = 0
+		}
+		if p > 1 {
+			p = 1
+		}
+		row.Opacity(1 - 0.75*p)
+		row.Background(c.Theme().Accent.Alpha(0.16))
+	} else if id == u.app.SelectedTodo {
 		row.Background(c.Theme().Accent.Alpha(0.10))
 	} else if row.Hovered() {
 		row.Background(c.Theme().Surface)
@@ -1359,7 +1502,7 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 		if menuEntry(m, "subtask", u.t("app.add_subtask"), lucide.ListPlus).Chosen() {
 			u.openTodo(ctx, id)
 			u.subtaskOpen = true
-			u.draftFor = ""
+			u.focusSubtask = true
 		}
 		if u.app.ReminderFor(id) != nil {
 			if menuEntry(m, "reminder", u.t("app.clear_reminder"), lucide.BellOff).Shortcut(ui.Cmd, ui.KeyR).Chosen() {
@@ -1388,11 +1531,11 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	})
 	row.Children(func() {
 		boxLabel := u.tf("app.complete_label", t.Title)
-		if done {
+		if visualDone {
 			boxLabel = u.tf("app.uncomplete_label", t.Title)
 		}
 		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55)).Label(boxLabel)
-		if done {
+		if visualDone {
 			box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
 			box.Children(func() {
 				components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().AccentText)
@@ -1401,6 +1544,9 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 			box.Background(ui.RGBA(0, 0, 0, 0))
 		}
 		if box.Clicked() {
+			if completing {
+				return
+			}
 			u.toggleDone(c, id)
 			return
 		}
@@ -1410,12 +1556,14 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 				title = "—"
 			}
 			text := ui.Text(c, title).FontSize(12.8)
-			if done {
+			if visualDone {
 				text.TextColor(c.Theme().TextMuted)
 			}
 			meta := ui.Row(c).Gap(4)
 			meta.Children(func() {
-				if t.DueAt > 0 {
+				if u.app.View == app.ViewCompleted && t.CompletedAt > 0 {
+					u.chip(c, lucide.Check, u.dueLabel(time.UnixMicro(t.CompletedAt)), false)
+				} else if t.DueAt > 0 {
 					due := time.UnixMicro(t.DueAt)
 					label := u.dueLabel(due)
 					if !done && due.Before(time.Now()) {
@@ -1560,11 +1708,31 @@ func (u *uiApp) detail(c *ui.Context) {
 						components.Icon(c, lucide.Plus).Size(9, 9).TextColor(c.Theme().TextMuted)
 						ui.Text(c, u.t("app.tag")).FontSize(9.5).TextColor(c.Theme().TextMuted)
 					})
-					add.OnClick(func() { u.tagOpen = !u.tagOpen })
+					add.OnClick(func() {
+						u.tagOpen = !u.tagOpen
+						if u.tagOpen {
+							u.focusTag = true
+						}
+					})
 				})
 				if u.tagOpen {
-					in := ui.TextInput(c, &u.tagDraft).Height(28).AlignSelf(ui.Stretch).Placeholder(u.t("app.tag_hint"))
-					in.OnSubmit(func() { u.addTag(t.ID) })
+					ui.Column(c).Gap(3).AlignSelf(ui.Stretch).Children(func() {
+						in := ui.TextInput(c, &u.tagDraft).Height(28).AlignSelf(ui.Stretch).Placeholder(u.t("app.tag_hint"))
+						if u.focusTag {
+							in.AutoFocus()
+							u.focusTag = false
+						}
+						in.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key != ui.KeyEscape {
+								return false
+							}
+							u.tagOpen = false
+							u.tagDraft = ""
+							return true
+						})
+						in.OnSubmit(func() { u.addTag(t.ID) })
+						ui.Text(c, u.t("app.composer_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8)).Padding(1, 0)
+					})
 				}
 
 				if len(u.app.Projects) > 1 {
@@ -1652,15 +1820,44 @@ func (u *uiApp) detail(c *ui.Context) {
 					})
 				})
 
-				add := ui.Row(c).Gap(5).AlignSelf(ui.Start)
-				add.Children(func() {
-					components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent)
-					ui.Text(c, u.t("app.add_subtask")).FontSize(11.5).TextColor(c.Theme().Accent)
-				})
-				add.OnClick(func() { u.subtaskOpen = !u.subtaskOpen })
 				if u.subtaskOpen {
-					in := ui.TextInput(c, &u.newChild).Height(28).AlignSelf(ui.Stretch)
-					in.OnSubmit(func() { u.addSubtask(t.ID) })
+					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(6).Radius(9).Background(c.Theme().Surface).Border(1, c.Theme().Border)
+					card.Children(func() {
+						ui.Row(c).Gap(7).AlignSelf(ui.Stretch).Children(func() {
+							bubble := ui.Column(c).Width(20).Height(20).Center().Radius(6).Background(c.Theme().Accent.Alpha(0.12))
+							bubble.Children(func() {
+								components.Icon(c, lucide.CornerDownRight).Size(11, 11).TextColor(c.Theme().Accent)
+							})
+							in := ui.TextInput(c, &u.newChild).Height(28).Grow(1).Placeholder(u.t("app.subtask_hint"))
+							if u.focusSubtask {
+								in.AutoFocus()
+								u.focusSubtask = false
+							}
+							in.OnTextKey(func(k ui.TextKey) bool {
+								if k.Key != ui.KeyEscape {
+									return false
+								}
+								u.subtaskOpen = false
+								u.newChild = ""
+								return true
+							})
+							in.OnSubmit(func() { u.addSubtask(t.ID) })
+						})
+						ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+							ui.Spacer(c)
+							ui.Text(c, u.t("app.composer_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8))
+						})
+					})
+				} else {
+					add := ui.Row(c).Gap(5).AlignSelf(ui.Start)
+					add.Children(func() {
+						components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent)
+						ui.Text(c, u.t("app.add_subtask")).FontSize(11.5).TextColor(c.Theme().Accent)
+					})
+					add.OnClick(func() {
+						u.subtaskOpen = true
+						u.focusSubtask = true
+					})
 				}
 				if u.confirmDelete {
 					danger := c.Theme().Danger

@@ -13,14 +13,17 @@ import (
 type ViewMode string
 
 const (
-	ViewToday    ViewMode = "today"
-	ViewUpcoming ViewMode = "upcoming"
-	ViewInbox    ViewMode = "inbox"
-	ViewProject  ViewMode = "project"
-	ViewSearch   ViewMode = "search"
+	ViewToday     ViewMode = "today"
+	ViewUpcoming  ViewMode = "upcoming"
+	ViewInbox     ViewMode = "inbox"
+	ViewCompleted ViewMode = "completed"
+	ViewProject   ViewMode = "project"
+	ViewSearch    ViewMode = "search"
 )
 
-func (v ViewMode) Flat() bool { return v == ViewToday || v == ViewSearch }
+func (v ViewMode) Flat() bool {
+	return v == ViewToday || v == ViewCompleted || v == ViewSearch
+}
 
 // endOfDay returns the last second of t's local day.
 func endOfDay(t time.Time) time.Time {
@@ -40,10 +43,12 @@ func (a *App) visible(t domain.Todo, now time.Time) bool {
 	if t.DeletedAt != 0 {
 		return false
 	}
-	if t.Status != 0 && !a.Settings.ShowCompleted {
+	if t.Status != 0 && !a.Settings.ShowCompleted && a.View != ViewCompleted {
 		return false
 	}
 	switch a.View {
+	case ViewCompleted:
+		return t.Status == 1
 	case ViewToday:
 		if t.DueAt == 0 {
 			return false
@@ -87,6 +92,16 @@ func (a *App) applyView() {
 		if a.visible(t, now) {
 			out = append(out, t)
 		}
+	}
+	if a.View == ViewCompleted {
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].CompletedAt != out[j].CompletedAt {
+				return out[i].CompletedAt > out[j].CompletedAt
+			}
+			return out[i].UpdatedAt > out[j].UpdatedAt
+		})
+		a.Todos = out
+		return
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].DueAt != out[j].DueAt {
@@ -164,7 +179,16 @@ func (a *App) Count(view ViewMode) int {
 	now := time.Now()
 	n := 0
 	for _, t := range a.AllTodos {
-		if t.DeletedAt != 0 || t.Status != 0 {
+		if t.DeletedAt != 0 {
+			continue
+		}
+		if view == ViewCompleted {
+			if t.Status == 1 {
+				n++
+			}
+			continue
+		}
+		if t.Status != 0 {
 			continue
 		}
 		switch view {

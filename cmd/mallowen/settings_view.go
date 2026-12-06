@@ -327,6 +327,13 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
+		sound := s.Sound
+		u.settingsRow(c, u.t("settings.sound"), u.t("settings.sound_desc"), func() {
+			if ui.Switch(c, &sound).Changed() {
+				u.app.Settings.Sound = sound
+				u.saveSettings()
+			}
+		})
 	})
 }
 
