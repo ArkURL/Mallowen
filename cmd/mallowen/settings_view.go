@@ -116,9 +116,8 @@ func (u *uiApp) settingsNav(c *ui.Context, section string, icon func() *ui.SVG, 
 	row.OnClick(func() { u.settingsSection = section })
 }
 
-func (u *uiApp) settingsHeader(c *ui.Context, title, desc string) {
+func (u *uiApp) settingsHeader(c *ui.Context, title string) {
 	ui.Text(c, title).FontSize(22).Bold()
-	ui.Text(c, desc).FontSize(11).TextColor(c.Theme().TextMuted)
 }
 
 func (u *uiApp) settingsGroup(c *ui.Context, title string, body func()) {
@@ -148,14 +147,14 @@ func (u *uiApp) segmented(c *ui.Context, labels []string, index *int, onChange f
 
 func (u *uiApp) settingsGeneral(c *ui.Context) {
 	s := u.app.Settings
-	u.settingsHeader(c, u.t("settings.general"), u.t("settings.general_desc"))
+	u.settingsHeader(c, u.t("settings.general"))
 
 	u.settingsGroup(c, u.t("settings.language_region"), func() {
 		langIdx := 0
 		if u.app.Language == i18n.EN {
 			langIdx = 1
 		}
-		u.settingsRow(c, u.t("settings.language"), u.t("settings.language_desc"), func() {
+		u.settingsRow(c, u.t("settings.language"), "", func() {
 			u.segmented(c, []string{"中文", "English"}, &langIdx, func() {
 				lang := i18n.ZH
 				if langIdx == 1 {
@@ -191,7 +190,7 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 		startOptions := []string{"today", "inbox", "last"}
 		startLabels := []string{u.t("settings.today"), u.t("settings.inbox"), u.t("settings.last")}
 		startIdx := indexOf(startOptions, s.StartView)
-		u.settingsRow(c, u.t("settings.start_view"), u.t("settings.start_view_desc"), func() {
+		u.settingsRow(c, u.t("settings.start_view"), "", func() {
 			u.segmented(c, startLabels, &startIdx, func() {
 				u.app.Settings.StartView = startOptions[startIdx]
 				u.saveSettings()
@@ -223,7 +222,7 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 			}
 		})
 		on := s.ShowCounts
-		u.settingsRow(c, u.t("settings.show_count"), u.t("settings.show_count_desc"), func() {
+		u.settingsRow(c, u.t("settings.show_count"), "", func() {
 			if ui.Switch(c, &on).Changed() {
 				u.app.Settings.ShowCounts = on
 				u.saveSettings()
@@ -234,19 +233,19 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 
 func (u *uiApp) settingsAppearance(c *ui.Context) {
 	s := u.app.Settings
-	u.settingsHeader(c, u.t("settings.appearance"), u.t("settings.appearance_desc"))
+	u.settingsHeader(c, u.t("settings.appearance"))
 	u.settingsGroup(c, u.t("settings.theme_group"), func() {
 		themeOptions := []string{"system", "light", "dark"}
 		themeLabels := []string{u.t("settings.system"), u.t("settings.light"), u.t("settings.dark")}
 		themeIdx := indexOf(themeOptions, s.Theme)
-		u.settingsRow(c, u.t("settings.theme"), u.t("settings.theme_desc"), func() {
+		u.settingsRow(c, u.t("settings.theme"), "", func() {
 			u.segmented(c, themeLabels, &themeIdx, func() {
 				u.app.Settings.Theme = themeOptions[themeIdx]
 				u.saveSettings()
 			})
 		})
 		accents := []string{"jade", "indigo", "amber", "rose"}
-		u.settingsRow(c, u.t("settings.accent"), u.t("settings.accent_desc"), func() {
+		u.settingsRow(c, u.t("settings.accent"), "", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				for _, name := range accents {
 					color := apptheme.Accent(name, c.Theme().Dark)
@@ -267,14 +266,14 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 		densityOptions := []string{"comfortable", "compact"}
 		densityLabels := []string{u.t("settings.comfortable"), u.t("settings.compact")}
 		densityIdx := indexOf(densityOptions, s.Density)
-		u.settingsRow(c, u.t("settings.density"), u.t("settings.density_desc"), func() {
+		u.settingsRow(c, u.t("settings.density"), "", func() {
 			u.segmented(c, densityLabels, &densityIdx, func() {
 				u.app.Settings.Density = densityOptions[densityIdx]
 				u.saveSettings()
 			})
 		})
 		colors := s.ShowProjectColors
-		u.settingsRow(c, u.t("settings.show_project_colors"), u.t("settings.show_project_colors_desc"), func() {
+		u.settingsRow(c, u.t("settings.show_project_colors"), "", func() {
 			if ui.Switch(c, &colors).Changed() {
 				u.app.Settings.ShowProjectColors = colors
 				u.saveSettings()
@@ -285,10 +284,10 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 
 func (u *uiApp) settingsNotifications(c *ui.Context) {
 	s := u.app.Settings
-	u.settingsHeader(c, u.t("settings.notifications"), u.t("settings.notifications_desc"))
+	u.settingsHeader(c, u.t("settings.notifications"))
 	u.settingsGroup(c, u.t("settings.reminder_group"), func() {
 		on := s.Notifications
-		u.settingsRow(c, u.t("settings.enable_notifications"), u.t("settings.enable_notifications_desc"), func() {
+		u.settingsRow(c, u.t("settings.enable_notifications"), "", func() {
 			if ui.Switch(c, &on).Changed() {
 				u.app.Settings.Notifications = on
 				u.saveSettings()
@@ -308,7 +307,7 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 				u.saveSettings()
 			})
 		})
-		u.settingsRow(c, u.t("settings.email"), u.t("settings.email_desc"), func() {
+		u.settingsRow(c, u.t("settings.email"), "", func() {
 			ui.Text(c, u.t("settings.coming_soon")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 		})
 	})
@@ -316,17 +315,17 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 
 func (u *uiApp) settingsBehavior(c *ui.Context) {
 	s := u.app.Settings
-	u.settingsHeader(c, u.t("settings.behavior"), u.t("settings.behavior_desc"))
+	u.settingsHeader(c, u.t("settings.behavior"))
 	u.settingsGroup(c, u.t("settings.task_group"), func() {
 		on := s.ConfirmDelete
-		u.settingsRow(c, u.t("settings.confirm_delete"), u.t("settings.confirm_delete_desc"), func() {
+		u.settingsRow(c, u.t("settings.confirm_delete"), "", func() {
 			if ui.Switch(c, &on).Changed() {
 				u.app.Settings.ConfirmDelete = on
 				u.saveSettings()
 			}
 		})
 		show := s.ShowCompleted
-		u.settingsRow(c, u.t("settings.show_completed"), u.t("settings.show_completed_desc"), func() {
+		u.settingsRow(c, u.t("settings.show_completed"), "", func() {
 			if ui.Switch(c, &show).Changed() {
 				u.app.Settings.ShowCompleted = show
 				u.saveSettings()
@@ -345,7 +344,7 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 			}
 		})
 		sound := s.Sound
-		u.settingsRow(c, u.t("settings.sound"), u.t("settings.sound_desc"), func() {
+		u.settingsRow(c, u.t("settings.sound"), "", func() {
 			if ui.Switch(c, &sound).Changed() {
 				u.app.Settings.Sound = sound
 				u.saveSettings()
@@ -415,8 +414,8 @@ func (u *uiApp) captureShortcut(k ui.TextKey, action string) bool {
 }
 
 func (u *uiApp) settingsShortcuts(c *ui.Context) {
-	u.settingsHeader(c, u.t("settings.shortcuts"), u.t("settings.shortcuts_desc"))
-	u.settingsGroup(c, u.t("settings.shortcuts"), func() {
+	u.settingsHeader(c, u.t("settings.shortcuts"))
+	ui.Column(c).AlignSelf(ui.Stretch).Children(func() {
 		actions := []struct{ action, label string }{
 			{"add", u.t("settings.shortcut_add")},
 			{"search", u.t("settings.shortcut_search")},
@@ -447,7 +446,7 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 }
 
 func (u *uiApp) settingsData(c *ui.Context) {
-	u.settingsHeader(c, u.t("settings.data"), u.t("settings.data_desc"))
+	u.settingsHeader(c, u.t("settings.data"))
 	dir, _ := mygo.App.Path(mygo.PathUserData)
 	u.settingsGroup(c, u.t("settings.storage_group"), func() {
 		u.settingsRow(c, u.t("settings.database"), dir, func() {
@@ -455,12 +454,12 @@ func (u *uiApp) settingsData(c *ui.Context) {
 				mygo.Shell.ShowItemInFolder(dir)
 			}
 		})
-		u.settingsRow(c, u.t("settings.attachments"), u.t("settings.attachments_desc"), func() {
+		u.settingsRow(c, u.t("settings.attachments"), "", func() {
 			if ui.Button(c, u.t("settings.open_attachments")).Clicked() {
 				mygo.Shell.OpenPath(filepath.Join(dir, "blobs"))
 			}
 		})
-		u.settingsRow(c, u.t("settings.export"), u.t("settings.export_desc"), func() {
+		u.settingsRow(c, u.t("settings.export"), "", func() {
 			ui.Row(c).Gap(6).Children(func() {
 				if ui.Button(c, "JSON").Clicked() {
 					u.exportData("json")
@@ -470,7 +469,7 @@ func (u *uiApp) settingsData(c *ui.Context) {
 				}
 			})
 		})
-		u.settingsRow(c, u.t("settings.backup"), u.t("settings.backup_desc"), func() {
+		u.settingsRow(c, u.t("settings.backup"), "", func() {
 			if ui.Button(c, u.t("settings.backup_now")).Clicked() {
 				u.backupData()
 			}
@@ -482,7 +481,7 @@ func (u *uiApp) settingsData(c *ui.Context) {
 }
 
 func (u *uiApp) settingsAbout(c *ui.Context) {
-	u.settingsHeader(c, u.t("settings.about"), u.t("settings.about_desc"))
+	u.settingsHeader(c, u.t("settings.about"))
 	ui.Column(c).AlignSelf(ui.Stretch).Padding(18).Gap(8).Radius(12).Background(c.Theme().Surface).Border(1, c.Theme().Border).Children(func() {
 		mark := ui.Column(c).Width(42).Height(42).Center().Radius(11).Background(c.Theme().Accent)
 		mark.Children(func() { ui.Text(c, "M").FontSize(19).Bold().TextColor(c.Theme().AccentText) })
@@ -498,7 +497,7 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 		u.settingsRow(c, u.t("settings.check_updates"), u.t("settings.check_updates_desc"), func() {
 			ui.Button(c, u.t("settings.check"))
 		})
-		u.settingsRow(c, u.t("settings.feedback"), u.t("settings.feedback_desc"), func() {
+		u.settingsRow(c, u.t("settings.feedback"), "", func() {
 			ui.Button(c, u.t("settings.open_github"))
 		})
 	})

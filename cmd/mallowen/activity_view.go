@@ -158,7 +158,6 @@ func (u *uiApp) activityView(c *ui.Context) {
 				u.loadActivity()
 			}
 		})
-		ui.Text(c, u.t("app.activity_desc")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 
 		ui.Row(c).AlignSelf(ui.Stretch).Gap(8).Children(func() {
 			idx := 0

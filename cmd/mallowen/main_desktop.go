@@ -618,6 +618,15 @@ func (u *uiApp) iconButton(c *ui.Context, icon func() *ui.SVG, label string) ui.
 	return e
 }
 
+// plusBadge is the small soft plus used by the add links.
+func plusBadge(c *ui.Context, size float32) ui.Element {
+	box := ui.Column(c).Width(size).Height(size).Center().Radius(size / 3).Background(c.Theme().Accent.Alpha(0.12))
+	box.Children(func() {
+		components.Icon(c, lucide.Plus).Size(size*0.55, size*0.55).TextColor(c.Theme().Accent)
+	})
+	return box
+}
+
 func (u *uiApp) left(c *ui.Context) {
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
@@ -651,8 +660,8 @@ func (u *uiApp) left(c *ui.Context) {
 		section.Children(func() {
 			ui.Text(c, u.t("app.projects")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
 			ui.Spacer(c)
-			plus := ui.Button(c, "").Width(20).Height(20).Padding(0).Radius(5).Label(u.t("app.new_project"))
-			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().TextMuted) })
+			plus := ui.Button(c, "").Width(22).Height(22).Padding(0).Radius(6).Background(c.Theme().Accent.Alpha(0.12)).Label(u.t("app.new_project"))
+			plus.Children(func() { components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent) })
 			if plus.Clicked() {
 				u.newProjectOpen = !u.newProjectOpen
 				u.newProject = ""
@@ -766,19 +775,15 @@ func (u *uiApp) viewTitle() string {
 
 func (u *uiApp) viewSub() string {
 	switch u.app.View {
-	case app.ViewToday:
-		return u.t("app.today_sub")
 	case app.ViewUpcoming:
 		days := u.upcomingDays()
 		return u.dateRange(days[0], days[6])
 	case app.ViewInbox:
 		return u.t("app.inbox_sub")
-	case app.ViewCompleted:
-		return u.t("app.completed_sub")
 	case app.ViewSearch:
-		return u.tf("app.search_sub", u.app.SearchResults(), u.app.SearchQuery)
+		return u.tf("app.search_count", u.app.SearchResults())
 	default:
-		return u.t("app.project_sub")
+		return ""
 	}
 }
 
@@ -1033,7 +1038,9 @@ func (u *uiApp) content(c *ui.Context) {
 			ui.Column(c).Gap(2).Children(func() {
 				ui.Text(c, u.dateOnly(time.Now())).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
 				ui.Text(c, u.viewTitle()).FontSize(26).Bold()
-				ui.Text(c, u.viewSub()).FontSize(11).TextColor(c.Theme().TextMuted)
+				if sub := u.viewSub(); sub != "" {
+					ui.Text(c, sub).FontSize(11).TextColor(c.Theme().TextMuted)
+				}
 			})
 			ui.Spacer(c)
 			if (u.app.View == app.ViewProject || u.app.View == app.ViewInbox) && len(u.app.Todos) > 0 {
@@ -1918,10 +1925,10 @@ func (u *uiApp) detail(c *ui.Context) {
 						tag := tag
 						u.tagChip(c, tag, func() { u.removeTag(t.ID, tag) })
 					}
-					add := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(c.Theme().Surface).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.add_tag"))
+					add := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(c.Theme().Accent.Alpha(0.10)).Border(1, c.Theme().Accent.Alpha(0.16)).Cursor(ui.CursorPointer).Label(u.t("app.add_tag"))
 					add.Children(func() {
-						components.Icon(c, lucide.Plus).Size(9, 9).TextColor(c.Theme().TextMuted)
-						ui.Text(c, u.t("app.tag")).FontSize(9.5).TextColor(c.Theme().TextMuted)
+						components.Icon(c, lucide.Plus).Size(9, 9).TextColor(c.Theme().Accent)
+						ui.Text(c, u.t("app.tag")).FontSize(9.5).TextColor(c.Theme().Accent)
 					})
 					add.PopoverMenuButton(func(m *ui.Menu) {
 						m.MaxWidth(220)
@@ -2028,9 +2035,9 @@ func (u *uiApp) detail(c *ui.Context) {
 							}
 						})
 					} else {
-						addDate := ui.Row(c).Gap(5).AlignSelf(ui.Start)
+						addDate := ui.Row(c).Gap(6).AlignSelf(ui.Start)
 						addDate.Children(func() {
-							components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent)
+							plusBadge(c, 18)
 							ui.Text(c, u.t("app.add_date")).FontSize(11).TextColor(c.Theme().Accent)
 						})
 						addDate.OnClick(func() {
@@ -2086,9 +2093,9 @@ func (u *uiApp) detail(c *ui.Context) {
 						})
 					})
 				} else {
-					add := ui.Row(c).Gap(5).AlignSelf(ui.Start)
+					add := ui.Row(c).Gap(6).AlignSelf(ui.Start)
 					add.Children(func() {
-						components.Icon(c, lucide.Plus).Size(12, 12).TextColor(c.Theme().Accent)
+						plusBadge(c, 18)
 						ui.Text(c, u.t("app.add_subtask")).FontSize(11.5).TextColor(c.Theme().Accent)
 					})
 					add.OnClick(func() {
