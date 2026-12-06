@@ -13,6 +13,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/i18n"
+	"github.com/arkurl/Mallowen/internal/shortcuts"
 	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
 
@@ -38,7 +39,11 @@ func (u *uiApp) saveSettings() {
 		u.fail(err)
 		return
 	}
+	if u.win == nil {
+		return
+	}
 	u.applyTheme()
+	u.win.Invalidate()
 }
 
 func indexOf(options []string, value string) int {
@@ -327,6 +332,18 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
+		showView := s.ShowCompletedView
+		u.settingsRow(c, u.t("settings.show_completed_view"), u.t("settings.show_completed_view_desc"), func() {
+			if ui.Switch(c, &showView).Changed() {
+				u.app.Settings.ShowCompletedView = showView
+				if !showView && u.app.View == app.ViewCompleted {
+					if err := u.app.OpenView(context.Background(), app.ViewToday); err != nil {
+						u.fail(err)
+					}
+				}
+				u.saveSettings()
+			}
+		})
 		sound := s.Sound
 		u.settingsRow(c, u.t("settings.sound"), u.t("settings.sound_desc"), func() {
 			if ui.Switch(c, &sound).Changed() {
@@ -337,31 +354,95 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 	})
 }
 
-func (u *uiApp) shortcutRow(c *ui.Context, label string, keys ...string) {
+func (u *uiApp) shortcutRow(c *ui.Context, action, label string) {
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 0).Gap(12)
-	row.Children(func() {
-		ui.Text(c, label).FontSize(11.5).TextColor(c.Theme().TextMuted).Grow(1)
-		for _, key := range keys {
-			k := ui.Text(c, key).FontSize(9.5).TextColor(c.Theme().TextMuted)
-			k.Padding(0, 6).Height(20).Radius(4).Background(c.Theme().Surface)
-			k.Border(1, c.Theme().Border)
-		}
-	})
+	if u.recordingShortcut == action {
+		row.Background(c.Theme().Accent.Alpha(0.06))
+		row.Children(func() {
+			ui.Text(c, label).FontSize(11.5).Grow(1)
+			in := ui.TextInput(c, &u.shortcutDraft).Height(26).Width(170).Placeholder(u.t("settings.press_keys"))
+			in.AutoFocus()
+			in.OnTextKey(func(k ui.TextKey) bool {
+				return u.captureShortcut(k, action)
+			})
+		})
+	} else {
+		row.Cursor(ui.CursorPointer).Label(label)
+		row.Children(func() {
+			ui.Text(c, label).FontSize(11.5).TextColor(c.Theme().TextMuted).Grow(1)
+			if text := shortcuts.Label(u.app.Settings.Shortcuts[action]); text != "" {
+				k := ui.Text(c, text).FontSize(9.5).TextColor(c.Theme().TextMuted)
+				k.Padding(0, 6).Height(20).Radius(4).Background(c.Theme().Surface)
+				k.Border(1, c.Theme().Border)
+			} else {
+				ui.Text(c, u.t("settings.unbound")).FontSize(10).TextColor(c.Theme().TextMuted)
+			}
+		})
+		row.OnClick(func() {
+			u.recordingShortcut = action
+			u.shortcutDraft = ""
+		})
+	}
 	ui.Divider(c)
+}
+
+func (u *uiApp) captureShortcut(k ui.TextKey, action string) bool {
+	if k.Key == ui.KeyEscape {
+		u.recordingShortcut = ""
+		u.shortcutDraft = ""
+		return true
+	}
+	if k.Mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
+		return true
+	}
+	binding := shortcuts.From(k.Mods, k.Key)
+	if binding == "" {
+		return true
+	}
+	s := u.app.Settings
+	old := s.Shortcuts[action]
+	for other, b := range s.Shortcuts {
+		if other != action && b == binding {
+			s.Shortcuts[other] = old
+		}
+	}
+	s.Shortcuts[action] = binding
+	u.app.Settings = s
+	u.recordingShortcut = ""
+	u.shortcutDraft = ""
+	u.saveSettings()
+	return true
 }
 
 func (u *uiApp) settingsShortcuts(c *ui.Context) {
 	u.settingsHeader(c, u.t("settings.shortcuts"), u.t("settings.shortcuts_desc"))
 	u.settingsGroup(c, u.t("settings.shortcuts"), func() {
-		u.shortcutRow(c, u.t("settings.shortcut_add"), "⌘", "N")
-		u.shortcutRow(c, u.t("settings.shortcut_search"), "⌘", "K")
-		u.shortcutRow(c, u.t("settings.shortcut_settings"), "⌘", ",")
-		u.shortcutRow(c, u.t("settings.shortcut_sidebar"), "⌘", "B")
-		u.shortcutRow(c, u.t("settings.shortcut_complete"), "⌘", "Enter")
-		u.shortcutRow(c, u.t("settings.shortcut_reminder"), "⌘", "R")
-		u.shortcutRow(c, u.t("settings.shortcut_delete"), "⌘", "⌫")
-		u.shortcutRow(c, u.t("settings.shortcut_back"), "⌘", "[")
-		u.shortcutRow(c, u.t("settings.shortcut_forward"), "⌘", "]")
+		actions := []struct{ action, label string }{
+			{"add", u.t("settings.shortcut_add")},
+			{"search", u.t("settings.shortcut_search")},
+			{"settings", u.t("settings.shortcut_settings")},
+			{"sidebar", u.t("settings.shortcut_sidebar")},
+			{"activity", u.t("settings.shortcut_activity")},
+			{"complete", u.t("settings.shortcut_complete")},
+			{"reminder", u.t("settings.shortcut_reminder")},
+			{"delete", u.t("settings.shortcut_delete")},
+			{"back", u.t("settings.shortcut_back")},
+			{"forward", u.t("settings.shortcut_forward")},
+		}
+		for _, a := range actions {
+			u.shortcutRow(c, a.action, a.label)
+		}
+	})
+	ui.Text(c, u.t("settings.shortcuts_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
+	ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+		ui.Spacer(c)
+		if ui.Button(c, u.t("settings.shortcut_reset")).Clicked() {
+			s := u.app.Settings
+			s.Shortcuts = shortcuts.Defaults()
+			u.app.Settings = s
+			u.recordingShortcut = ""
+			u.saveSettings()
+		}
 	})
 }
 

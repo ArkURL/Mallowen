@@ -3,9 +3,14 @@
 package main
 
 import (
+	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arkurl/Mallowen/internal/app"
 )
 
 func TestInlineInputsCancelOnEscape(t *testing.T) {
@@ -28,7 +33,11 @@ func TestInlineInputsCancelOnEscape(t *testing.T) {
 	}
 
 	if err := tt.Click("添加标签"); err != nil {
-		t.Fatalf("open tag input: %v", err)
+		t.Fatalf("open tag menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("新建标签…"); err != nil {
+		t.Fatalf("new tag item: %v", err)
 	}
 	tt.Frame()
 	if !u.tagOpen {
@@ -86,5 +95,112 @@ func TestSubtaskComposerKeepsParent(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("subtask was not created")
+	}
+}
+func TestCompletedViewSettingAndFilters(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	if tt.HasText("已完成") {
+		t.Fatal("Completed view shows without the setting")
+	}
+	u.app.Settings.ShowCompletedView = true
+	tt.Frame()
+	if !tt.HasText("已完成") {
+		t.Fatal("Completed view is missing after enabling it")
+	}
+
+	if err := u.app.OpenView(context.Background(), app.ViewCompleted); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	now := time.Now()
+	u.completedRange = 1
+	for _, todo := range u.completedFiltered() {
+		if todo.CompletedAt == 0 || !sameDay(time.UnixMicro(todo.CompletedAt), now) {
+			t.Fatalf("today filter kept %+v", todo)
+		}
+	}
+
+	u.completedRange = 0
+	u.completedProject = u.app.Projects[len(u.app.Projects)-1].ID
+	for _, todo := range u.completedFiltered() {
+		if todo.ProjectID != u.completedProject {
+			t.Fatalf("project filter kept %+v", todo)
+		}
+	}
+}
+func TestShortcutRebinding(t *testing.T) {
+	u := previewUI(t)
+	u.settingsSection = "shortcuts"
+	st := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(st)
+	st.Frame()
+	if err := st.Click("快速添加任务"); err != nil {
+		t.Fatalf("start recording: %v", err)
+	}
+	st.Frame()
+	if u.recordingShortcut != "add" {
+		t.Fatalf("recording = %q", u.recordingShortcut)
+	}
+	st.Key(ui.Cmd, ui.KeyJ)
+	st.Frame()
+	if got := u.app.Settings.Shortcuts["add"]; got != "cmd+j" {
+		t.Fatalf("binding = %q", got)
+	}
+	if u.recordingShortcut != "" {
+		t.Fatal("recorder stayed open")
+	}
+
+	if err := st.Click("恢复默认"); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	st.Frame()
+	if got := u.app.Settings.Shortcuts["add"]; got != "cmd+n" {
+		t.Fatalf("reset binding = %q", got)
+	}
+}
+func TestSwipeDeleteAction(t *testing.T) {
+	u := previewUI(t)
+	u.app.Settings.ConfirmDelete = false
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	if len(u.app.Todos) == 0 {
+		t.Fatal("no todos")
+	}
+	before := len(u.app.Todos)
+	id := u.app.Todos[0].ID
+	u.deleteFromSwipe(id)
+	if got := len(u.app.Todos); got != before-1 {
+		t.Fatalf("todos = %d, want %d", got, before-1)
+	}
+}
+func TestTagPickerReusesExistingTag(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	if err := tt.Click("添加标签"); err != nil {
+		t.Fatalf("open tag menu: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("设置"); err != nil {
+		t.Fatalf("choose tag: %v", err)
+	}
+	tt.Frame()
+	todo := u.app.Todo(u.app.SelectedTodo)
+	if todo == nil {
+		t.Fatal("selection lost")
+	}
+	found := false
+	for _, tag := range strings.Split(todo.Tags, ",") {
+		if tag == "设置" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("tags = %q, want 设置", todo.Tags)
 	}
 }

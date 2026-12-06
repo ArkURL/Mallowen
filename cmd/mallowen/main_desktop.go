@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
@@ -32,24 +33,27 @@ import (
 	"github.com/arkurl/Mallowen/internal/platform"
 	"github.com/arkurl/Mallowen/internal/reminders"
 	"github.com/arkurl/Mallowen/internal/reminders/localnotify"
+	"github.com/arkurl/Mallowen/internal/shortcuts"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
 	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
 
 type uiApp struct {
-	app             *app.App
-	attachments     *attachments.Service
-	outline         ui.OutlineState[string]
-	list            ui.ListState
-	md              markdown.Options
-	win             *mygo.Window
-	shell           *sidebar.Shell
-	closer          io.Closer
-	settingsWin     *mygo.Window
-	activityWin     *mygo.Window
-	activity        []app.Activity
-	activityToday   bool
-	activityProject string
+	app              *app.App
+	attachments      *attachments.Service
+	outline          ui.OutlineState[string]
+	list             ui.ListState
+	md               markdown.Options
+	win              *mygo.Window
+	shell            *sidebar.Shell
+	closer           io.Closer
+	settingsWin      *mygo.Window
+	activityWin      *mygo.Window
+	activity         []app.Activity
+	activityToday    bool
+	activityProject  string
+	completedRange   int
+	completedProject string
 
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
@@ -73,12 +77,15 @@ type uiApp struct {
 	navBack         []string
 	navForward      []string
 
-	completingID    string
-	completingAt    time.Time
-	completeGen     int
-	focusNewProject bool
-	focusTag        bool
-	focusSubtask    bool
+	completingID      string
+	completingAt      time.Time
+	completeGen       int
+	focusNewProject   bool
+	focusTag          bool
+	focusSubtask      bool
+	recordingShortcut string
+	shortcutDraft     string
+	swipe             map[string]*mobile.SwipeState
 
 	draftTitle string
 	draftFor   string
@@ -635,7 +642,9 @@ func (u *uiApp) left(c *ui.Context) {
 			u.navItem(c, app.ViewToday, lucide.CalendarDays, u.t("app.today"), u.app.Count(app.ViewToday))
 			u.navItem(c, app.ViewUpcoming, lucide.CalendarRange, u.t("app.upcoming"), u.app.Count(app.ViewUpcoming))
 			u.navItem(c, app.ViewInbox, lucide.Inbox, u.t("app.inbox"), u.app.Count(app.ViewInbox))
-			u.navItem(c, app.ViewCompleted, lucide.CircleCheck, u.t("app.completed"), u.app.Count(app.ViewCompleted))
+			if u.app.Settings.ShowCompletedView {
+				u.navItem(c, app.ViewCompleted, lucide.CircleCheck, u.t("app.completed"), u.app.Count(app.ViewCompleted))
+			}
 		})
 
 		section := ui.Row(c).AlignSelf(ui.Stretch).Padding(16, 8, 4, 8)
@@ -775,67 +784,160 @@ func (u *uiApp) viewSub() string {
 
 func (u *uiApp) bindShortcuts(c *ui.Context) {
 	ctx := context.Background()
-	c.OnWindowShortcut(ui.Cmd, ui.KeyK, func() {
-		u.focusSearch = true
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyN, func() {
-		u.focusQuickAdd = true
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyComma, func() {
-		u.openSettings()
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyL, func() {
-		u.openActivity()
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyB, func() {
-		if u.shell != nil {
-			u.shell.SetLeftExpanded(!u.shell.LeftExpanded())
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketLeft, func() {
-		u.goBack(ctx)
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBracketRight, func() {
-		u.goForward(ctx)
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEnter, func() {
-		if u.app.SelectedTodo == "" {
-			return
-		}
-		u.toggleDone(c, u.app.SelectedTodo)
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyBackspace, func() {
-		t := u.app.Todo(u.app.SelectedTodo)
-		if t == nil {
-			return
-		}
-		if u.app.Settings.ConfirmDelete {
-			u.confirmDelete = true
-			u.draftFor = ""
-			return
-		}
-		if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-			u.fail(err)
-		}
-		u.draftFor = ""
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyR, func() {
-		t := u.app.Todo(u.app.SelectedTodo)
-		if t == nil {
-			return
-		}
-		if u.app.ReminderFor(t.ID) != nil {
-			if err := u.app.ClearReminder(ctx, t.ID); err != nil {
+	actions := []struct {
+		action string
+		fn     func()
+	}{
+		{"add", func() { u.focusQuickAdd = true }},
+		{"search", func() { u.focusSearch = true }},
+		{"settings", func() { u.openSettings() }},
+		{"activity", func() { u.openActivity() }},
+		{"back", func() { u.goBack(ctx) }},
+		{"forward", func() { u.goForward(ctx) }},
+		{"sidebar", func() {
+			if u.shell != nil {
+				u.shell.SetLeftExpanded(!u.shell.LeftExpanded())
+			}
+		}},
+		{"complete", func() {
+			if u.app.SelectedTodo == "" {
+				return
+			}
+			u.toggleDone(c, u.app.SelectedTodo)
+		}},
+		{"delete", func() {
+			t := u.app.Todo(u.app.SelectedTodo)
+			if t == nil {
+				return
+			}
+			if u.app.Settings.ConfirmDelete {
+				u.confirmDelete = true
+				u.draftFor = ""
+				return
+			}
+			if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
 				u.fail(err)
 			}
 			u.draftFor = ""
+		}},
+		{"reminder", func() {
+			t := u.app.Todo(u.app.SelectedTodo)
+			if t == nil {
+				return
+			}
+			if u.app.ReminderFor(t.ID) != nil {
+				if err := u.app.ClearReminder(ctx, t.ID); err != nil {
+					u.fail(err)
+				}
+				u.draftFor = ""
+				return
+			}
+			if err := u.app.SetReminder(ctx, t.ID, u.reminderAt); err != nil {
+				u.fail(err)
+			}
+			u.draftFor = ""
+		}},
+	}
+	for _, a := range actions {
+		mods, key, ok := shortcuts.Parse(u.app.Settings.Shortcuts[a.action])
+		if !ok {
+			continue
+		}
+		c.OnWindowShortcut(mods, key, a.fn)
+	}
+}
+
+func (u *uiApp) completedFiltered() []domain.Todo {
+	now := time.Now()
+	out := make([]domain.Todo, 0, len(u.app.Todos))
+	for _, t := range u.app.Todos {
+		if u.completedProject != "" && t.ProjectID != u.completedProject {
+			continue
+		}
+		if u.completedRange > 0 {
+			if t.CompletedAt == 0 {
+				continue
+			}
+			at := time.UnixMicro(t.CompletedAt)
+			switch u.completedRange {
+			case 1:
+				if !sameDay(at, now) {
+					continue
+				}
+			case 2:
+				if at.Before(now.AddDate(0, 0, -7)) {
+					continue
+				}
+			case 3:
+				if at.Before(now.AddDate(0, 0, -30)) {
+					continue
+				}
+			}
+		}
+		out = append(out, t)
+	}
+	return out
+}
+
+func (u *uiApp) completedBody(c *ui.Context) {
+	ranges := []string{u.t("app.range_all"), u.t("app.today"), u.t("app.range_7d"), u.t("app.range_30d")}
+	idx := u.completedRange
+	if idx < 0 || idx >= len(ranges) {
+		idx = 0
+	}
+	ui.Row(c).AlignSelf(ui.Stretch).Gap(8).Children(func() {
+		if ui.Segmented(c, &idx, ranges...).Changed() {
+			u.completedRange = idx
+		}
+		names := []string{u.t("app.all_projects")}
+		ids := []string{""}
+		for _, p := range u.app.Projects {
+			names = append(names, u.projectLabel(p))
+			ids = append(ids, p.ID)
+		}
+		selected := names[0]
+		for i, id := range ids {
+			if id == u.completedProject {
+				selected = names[i]
+			}
+		}
+		if ui.Select(c, &selected, names).Grow(1).Label(u.t("app.all_projects")).Changed() {
+			for i, name := range names {
+				if name == selected {
+					u.completedProject = ids[i]
+				}
+			}
+		}
+	})
+
+	items := u.completedFiltered()
+	if len(items) == 0 {
+		empty := u.t("app.completed_empty")
+		hint := u.t("app.completed_empty_hint")
+		if len(u.app.Todos) > 0 {
+			empty = u.t("app.completed_filter_empty")
+			hint = u.t("app.completed_filter_hint")
+		}
+		ui.Column(c).Grow(1).Center().Gap(7).Children(func() {
+			components.Icon(c, lucide.CircleCheck).Size(30, 30).TextColor(c.Theme().TextMuted.Alpha(0.6))
+			ui.Text(c, empty).FontSize(12).TextColor(c.Theme().TextMuted)
+			ui.Text(c, hint).FontSize(10.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
+		})
+		return
+	}
+
+	u.list.Key = func(i int) any {
+		if i < 0 || i >= len(items) {
+			return nil
+		}
+		return items[i].ID
+	}
+	ui.List(c, &u.list, len(items), func(i int) {
+		if i < 0 || i >= len(items) {
 			return
 		}
-		if err := u.app.SetReminder(ctx, t.ID, u.reminderAt); err != nil {
-			u.fail(err)
-		}
-		u.draftFor = ""
-	})
+		u.row(c, items[i].ID, false)
+	}).Grow(1)
 }
 
 func (u *uiApp) upcomingBody(c *ui.Context) {
@@ -996,6 +1098,10 @@ func (u *uiApp) content(c *ui.Context) {
 		}
 		if u.app.View == app.ViewUpcoming {
 			u.upcomingBody(c)
+			return
+		}
+		if u.app.View == app.ViewCompleted {
+			u.completedBody(c)
 			return
 		}
 		if len(u.app.Todos) == 0 {
@@ -1300,6 +1406,58 @@ func tagColor(c *ui.Context, name string) ui.Color {
 	return palette[sum%len(palette)]
 }
 
+func (u *uiApp) allTags() []string {
+	counts := make(map[string]int)
+	for _, t := range u.app.AllTodos {
+		if t.DeletedAt != 0 {
+			continue
+		}
+		for _, tag := range domain.SplitTags(t.Tags) {
+			counts[tag]++
+		}
+	}
+	tags := make([]string, 0, len(counts))
+	for tag := range counts {
+		tags = append(tags, tag)
+	}
+	sort.Slice(tags, func(i, j int) bool {
+		if counts[tags[i]] != counts[tags[j]] {
+			return counts[tags[i]] > counts[tags[j]]
+		}
+		return tags[i] < tags[j]
+	})
+	if len(tags) > 24 {
+		tags = tags[:24]
+	}
+	return tags
+}
+
+func (u *uiApp) toggleTag(todoID, tag string) {
+	t := u.app.Todo(todoID)
+	if t == nil {
+		return
+	}
+	tags := domain.SplitTags(t.Tags)
+	kept := make([]string, 0, len(tags)+1)
+	removed := false
+	for _, existing := range tags {
+		if existing == tag {
+			removed = true
+			continue
+		}
+		kept = append(kept, existing)
+	}
+	if !removed {
+		if len(kept) >= 4 {
+			return
+		}
+		kept = append(kept, tag)
+	}
+	if err := u.app.SetTags(context.Background(), todoID, kept); err != nil {
+		u.fail(err)
+	}
+}
+
 func (u *uiApp) tagChip(c *ui.Context, name string, remove func()) ui.Element {
 	color := tagColor(c, name)
 	chip := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(color.Alpha(0.13))
@@ -1460,7 +1618,64 @@ func (u *uiApp) projectSubmenu(c *ui.Context, m *ui.Menu, t domain.Todo) {
 	})
 }
 
+// swipeState keeps each row's swipe position across frames.
+func (u *uiApp) swipeState(id string) *mobile.SwipeState {
+	if u.swipe == nil {
+		u.swipe = make(map[string]*mobile.SwipeState)
+	}
+	st := u.swipe[id]
+	if st == nil {
+		st = &mobile.SwipeState{}
+		u.swipe[id] = st
+	}
+	return st
+}
+
+func (u *uiApp) deleteFromSwipe(id string) {
+	ctx := context.Background()
+	if u.app.Settings.ConfirmDelete {
+		if err := u.app.SelectTodo(ctx, id); err != nil {
+			u.fail(err)
+		}
+		u.confirmDelete = true
+		u.draftFor = ""
+		return
+	}
+	if err := u.app.DeleteTodo(ctx, id); err != nil {
+		u.fail(err)
+		return
+	}
+	delete(u.swipe, id)
+	u.draftFor = ""
+}
+
+// row wraps the row content in a swipe that reveals a delete action. Boards
+// and the row fading out of a completion keep their plain look.
+// applyShortcut shows the user's binding on a menu item.
+func (u *uiApp) applyShortcut(it *ui.MenuItem, action string) *ui.MenuItem {
+	if mods, key, ok := shortcuts.Parse(u.app.Settings.Shortcuts[action]); ok {
+		it.Shortcut(mods, key)
+	}
+	return it
+}
+
 func (u *uiApp) row(c *ui.Context, id string, fill bool) {
+	if u.boardMode || u.completingID == id {
+		u.rowBody(c, id, fill)
+		return
+	}
+	mobile.SwipeRow(c, u.swipeState(id), mobile.SwipeOptions{
+		Trailing: []mobile.SwipeAction{{
+			Label:       u.t("app.delete_short"),
+			Destructive: true,
+			OnTap:       func() { u.deleteFromSwipe(id) },
+		}},
+	}, func() {
+		u.rowBody(c, id, true)
+	})
+}
+
+func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	ctx := context.Background()
 	t := u.app.Todo(id)
 	if t == nil {
@@ -1471,7 +1686,7 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	visualDone := done || completing
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
 	if fill {
-		row.Grow(1)
+		row.Grow(1).FillWidth()
 	}
 	row.OnClick(func() {
 		u.openTodo(ctx, id)
@@ -1493,10 +1708,10 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 	}
 	row.PopoverMenu(func(m *ui.Menu) {
 		if done {
-			if menuEntry(m, "toggle", u.t("app.mark_undone"), lucide.RotateCcw).Shortcut(ui.Cmd, ui.KeyEnter).Chosen() {
+			if u.applyShortcut(menuEntry(m, "toggle", u.t("app.mark_undone"), lucide.RotateCcw), "complete").Chosen() {
 				u.toggleDone(c, id)
 			}
-		} else if menuEntry(m, "toggle", u.t("app.mark_done"), lucide.Check).Shortcut(ui.Cmd, ui.KeyEnter).Chosen() {
+		} else if u.applyShortcut(menuEntry(m, "toggle", u.t("app.mark_done"), lucide.Check), "complete").Chosen() {
 			u.toggleDone(c, id)
 		}
 		if menuEntry(m, "subtask", u.t("app.add_subtask"), lucide.ListPlus).Chosen() {
@@ -1505,13 +1720,13 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 			u.focusSubtask = true
 		}
 		if u.app.ReminderFor(id) != nil {
-			if menuEntry(m, "reminder", u.t("app.clear_reminder"), lucide.BellOff).Shortcut(ui.Cmd, ui.KeyR).Chosen() {
+			if u.applyShortcut(menuEntry(m, "reminder", u.t("app.clear_reminder"), lucide.BellOff), "reminder").Chosen() {
 				if err := u.app.ClearReminder(ctx, id); err != nil {
 					u.fail(err)
 				}
 				u.draftFor = ""
 			}
-		} else if menuEntry(m, "reminder", u.t("app.add_reminder"), lucide.Bell).Shortcut(ui.Cmd, ui.KeyR).Chosen() {
+		} else if u.applyShortcut(menuEntry(m, "reminder", u.t("app.add_reminder"), lucide.Bell), "reminder").Chosen() {
 			if err := u.app.SetReminder(ctx, id, u.reminderFor(id)); err != nil {
 				u.fail(err)
 			}
@@ -1519,7 +1734,7 @@ func (u *uiApp) row(c *ui.Context, id string, fill bool) {
 		}
 		u.projectSubmenu(c, m, *t)
 		m.Separator()
-		if menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash).Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
+		if u.applyShortcut(menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash), "delete").Danger().Chosen() {
 			if u.app.Settings.ConfirmDelete {
 				u.confirmDelete = true
 				_ = u.app.SelectTodo(ctx, id)
@@ -1654,7 +1869,7 @@ func (u *uiApp) detail(c *ui.Context) {
 					}
 					u.projectSubmenu(c, m, *t)
 					m.Separator()
-					if m.Item(u.t("app.delete_task")).ID("delete").Shortcut(ui.Cmd, ui.KeyBackspace).Danger().Chosen() {
+					if u.applyShortcut(m.Item(u.t("app.delete_task")).ID("delete"), "delete").Danger().Chosen() {
 						if u.app.Settings.ConfirmDelete {
 							u.confirmDelete = true
 						} else if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
@@ -1708,9 +1923,31 @@ func (u *uiApp) detail(c *ui.Context) {
 						components.Icon(c, lucide.Plus).Size(9, 9).TextColor(c.Theme().TextMuted)
 						ui.Text(c, u.t("app.tag")).FontSize(9.5).TextColor(c.Theme().TextMuted)
 					})
-					add.OnClick(func() {
-						u.tagOpen = !u.tagOpen
-						if u.tagOpen {
+					add.PopoverMenuButton(func(m *ui.Menu) {
+						m.MaxWidth(220)
+						existing := domain.SplitTags(t.Tags)
+						tags := u.allTags()
+						if len(tags) == 0 {
+							m.Item(u.t("app.no_tags")).ID("none").Disabled(true)
+						}
+						for _, tag := range tags {
+							chosen := false
+							for _, name := range existing {
+								if name == tag {
+									chosen = true
+								}
+							}
+							it := m.Item(tag).ID("tag-" + tag).Checked(chosen)
+							if !chosen && len(existing) >= 4 {
+								it.Disabled(true)
+							}
+							if it.Chosen() {
+								u.toggleTag(t.ID, tag)
+							}
+						}
+						m.Separator()
+						if m.Item(u.t("app.new_tag")).ID("new").Chosen() {
+							u.tagOpen = true
 							u.focusTag = true
 						}
 					})

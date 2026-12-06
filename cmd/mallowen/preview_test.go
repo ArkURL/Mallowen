@@ -229,6 +229,16 @@ func TestPreview(t *testing.T) {
 	styleTester(sh)
 	savePreview(t, sh, "/tmp/mallowen-settings-shortcuts.png")
 
+	tu := previewUI(t)
+	tm := ui.NewTester(tu.previewView, 1340, 840)
+	styleTester(tm)
+	tm.Frame()
+	if err := tm.Click("添加标签"); err == nil {
+		tm.Frame()
+		savePreview(t, tm, "/tmp/mallowen-tag-menu.png")
+		tm.CloseMenu()
+	}
+
 	u.settingsSection = "appearance"
 	sa := ui.NewTester(u.settingsView, 980, 700)
 	styleTester(sa)
@@ -299,6 +309,7 @@ func TestPreview(t *testing.T) {
 	savePreview(t, npe, "/tmp/mallowen-newproject-empty.png")
 
 	u5 := previewUI(t)
+	u5.app.Settings.ShowCompletedView = true
 	if err := u5.app.OpenView(ctx, app.ViewCompleted); err != nil {
 		t.Fatal(err)
 	}

@@ -414,7 +414,7 @@ func (a *App) Children(id string) []string {
 	if a.View.Flat() {
 		return nil
 	}
-	out := make([]string, 0)
+	var out []string
 	for _, t := range a.Todos {
 		if t.ParentID == id {
 			out = append(out, t.ID)

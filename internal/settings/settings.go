@@ -3,27 +3,31 @@ package settings
 import (
 	"encoding/json"
 	"strings"
+
+	"github.com/arkurl/Mallowen/internal/shortcuts"
 )
 
 // Settings are the app's preferences, stored locally in the meta table.
 type Settings struct {
-	Theme             string `json:"theme"`           // system, light, dark
-	Accent            string `json:"accent"`          // jade, indigo, amber, rose
-	Density           string `json:"density"`         // comfortable, compact
-	StartView         string `json:"start_view"`      // today, inbox, last
-	DefaultProject    string `json:"default_project"` // project id, empty for inbox
-	DateFormat        string `json:"date_format"`     // long, iso, us
-	WeekStart         string `json:"week_start"`      // monday, sunday
-	TimeFormat        string `json:"time_format"`     // 24, 12
-	Notifications     bool   `json:"notifications"`
-	ReminderLead      int    `json:"reminder_lead_minutes"`
-	Sound             bool   `json:"sound"`
-	ConfirmDelete     bool   `json:"confirm_delete"`
-	ShowCompleted     bool   `json:"show_completed"`
-	ShowCounts        bool   `json:"show_counts"`
-	ShowProjectColors bool   `json:"show_project_colors"`
-	CompleteBehavior  string `json:"complete_behavior"` // archive, keep
-	DefaultPriority   int    `json:"default_priority"`
+	Theme             string            `json:"theme"`           // system, light, dark
+	Accent            string            `json:"accent"`          // jade, indigo, amber, rose
+	Density           string            `json:"density"`         // comfortable, compact
+	StartView         string            `json:"start_view"`      // today, inbox, last
+	DefaultProject    string            `json:"default_project"` // project id, empty for inbox
+	DateFormat        string            `json:"date_format"`     // long, iso, us
+	WeekStart         string            `json:"week_start"`      // monday, sunday
+	TimeFormat        string            `json:"time_format"`     // 24, 12
+	Notifications     bool              `json:"notifications"`
+	ReminderLead      int               `json:"reminder_lead_minutes"`
+	Sound             bool              `json:"sound"`
+	ConfirmDelete     bool              `json:"confirm_delete"`
+	ShowCompleted     bool              `json:"show_completed"`
+	ShowCompletedView bool              `json:"show_completed_view"`
+	ShowCounts        bool              `json:"show_counts"`
+	ShowProjectColors bool              `json:"show_project_colors"`
+	CompleteBehavior  string            `json:"complete_behavior"` // archive, keep
+	DefaultPriority   int               `json:"default_priority"`
+	Shortcuts         map[string]string `json:"shortcuts"`
 }
 
 func Default() Settings {
@@ -44,6 +48,7 @@ func Default() Settings {
 		ShowProjectColors: true,
 		CompleteBehavior:  "archive",
 		DefaultPriority:   0,
+		Shortcuts:         shortcuts.Defaults(),
 	}
 }
 
@@ -54,6 +59,16 @@ func Load(raw string) Settings {
 		return s
 	}
 	_ = json.Unmarshal([]byte(raw), &s)
+	defaults := shortcuts.Defaults()
+	if s.Shortcuts == nil {
+		s.Shortcuts = defaults
+		return s
+	}
+	for action, binding := range defaults {
+		if _, ok := s.Shortcuts[action]; !ok {
+			s.Shortcuts[action] = binding
+		}
+	}
 	return s
 }
 
