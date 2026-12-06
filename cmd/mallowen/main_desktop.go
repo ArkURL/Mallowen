@@ -42,6 +42,7 @@ type uiApp struct {
 	attachments      *attachments.Service
 	outline          ui.OutlineState[string]
 	list             ui.ListState
+	projectList      ui.ListState
 	md               markdown.Options
 	win              *mygo.Window
 	shell            *sidebar.Shell
@@ -695,28 +696,44 @@ func (u *uiApp) left(c *ui.Context) {
 				ui.Text(c, u.t("app.composer_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8)).Padding(1, 0)
 			})
 		}
-		visibleProjects := 0
+		visible := make([]domain.Project, 0, len(u.app.Projects))
 		for _, p := range u.app.Projects {
-			if p.Name != "Inbox" && p.Name != "收件箱" {
-				visibleProjects++
+			if !isInboxProjectName(p.Name) {
+				visible = append(visible, p)
 			}
 		}
-		if visibleProjects == 0 {
+		if len(visible) == 0 {
 			ui.Text(c, u.t("app.no_projects")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(0, 8)
 		}
-		for _, p := range u.app.Projects {
-			if p.Name == "Inbox" || p.Name == "收件箱" {
-				continue
+		u.projectList.Key = func(i int) any {
+			if i < 0 || i >= len(visible) {
+				return nil
 			}
+			return visible[i].ID
+		}
+		u.projectList.Reorder = func(rows []int, to int) {
+			if err := u.app.ReorderProjects(context.Background(), rows, to); err != nil {
+				u.fail(err)
+			}
+			if u.win != nil {
+				u.win.Invalidate()
+			}
+		}
+		ui.List(c, &u.projectList, len(visible), func(i int) {
+			if i < 0 || i >= len(visible) {
+				return
+			}
+			p := visible[i]
+			active := p.ID == u.app.SelectedProject && u.app.View == app.ViewProject
 			item := ui.Row(c).AlignSelf(ui.Stretch).Height(28).Padding(0, 8).Gap(9).Radius(7)
-			if p.ID == u.app.SelectedProject && u.app.View == app.ViewProject {
+			if active {
 				item.Background(c.Theme().Accent.Alpha(0.10))
 			}
 			item.Children(func() {
 				if u.app.Settings.ShowProjectColors {
 					projectDot(c, p.ID)
 				}
-				if p.ID == u.app.SelectedProject && u.app.View == app.ViewProject {
+				if active {
 					ui.Text(c, p.Name).FontSize(12).Bold()
 				} else {
 					ui.Text(c, p.Name).FontSize(12)
@@ -735,9 +752,8 @@ func (u *uiApp) left(c *ui.Context) {
 				u.upcomingDay = 0
 				u.app.QuickDue = time.Time{}
 			})
-		}
+		}).Grow(1)
 
-		ui.Spacer(c)
 		ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Children(func() {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
 			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)

@@ -147,3 +147,36 @@ func equal(a, b []string) bool {
 	}
 	return true
 }
+func TestReorderProjects(t *testing.T) {
+	ctx := context.Background()
+	a := newTestApp(t)
+	for _, name := range []string{"Alpha", "Beta", "Gamma"} {
+		if err := a.AddProject(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visible := func() []string {
+		out := make([]string, 0, len(a.Projects))
+		for _, p := range a.Projects {
+			if p.Name != "Inbox" {
+				out = append(out, p.Name)
+			}
+		}
+		return out
+	}
+	if got := visible(); !equal(got, []string{"Alpha", "Beta", "Gamma"}) {
+		t.Fatalf("initial order = %v", got)
+	}
+	if err := a.ReorderProjects(ctx, []int{2}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := visible(); !equal(got, []string{"Gamma", "Alpha", "Beta"}) {
+		t.Fatalf("after move to start = %v", got)
+	}
+	if err := a.ReorderProjects(ctx, []int{0}, 3); err != nil {
+		t.Fatal(err)
+	}
+	if got := visible(); !equal(got, []string{"Alpha", "Beta", "Gamma"}) {
+		t.Fatalf("after move to end = %v", got)
+	}
+}

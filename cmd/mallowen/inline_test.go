@@ -217,3 +217,38 @@ func TestManageViewRenders(t *testing.T) {
 		t.Fatalf("manage tag view: %q", tt.Texts())
 	}
 }
+func TestProjectDragReorder(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	first, ok := tt.Find("产品发布")
+	if !ok {
+		t.Fatal("first project not found")
+	}
+	second, ok := tt.Find("个人")
+	if !ok {
+		t.Fatal("second project not found")
+	}
+	x := second.X + second.W/2
+	y := second.Y + second.H/2
+	tt.Move(x, y)
+	tt.Press(x, y)
+	time.Sleep(20 * time.Millisecond)
+	tt.Move(x, y-6)
+	time.Sleep(20 * time.Millisecond)
+	tt.Move(x, first.Y+3)
+	time.Sleep(20 * time.Millisecond)
+	tt.Release(x, first.Y+3)
+	tt.Frame()
+
+	names := make([]string, 0)
+	for _, p := range u.app.Projects {
+		if p.Name != "Inbox" {
+			names = append(names, p.Name)
+		}
+	}
+	if len(names) < 2 || names[0] != "个人" {
+		t.Fatalf("order after drag = %v", names)
+	}
+}

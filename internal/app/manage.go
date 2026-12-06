@@ -73,6 +73,68 @@ func (a *App) DeleteProject(ctx context.Context, id string) error {
 	return a.Reload(ctx)
 }
 
+// ReorderProjects moves the rows of the visible project list before row to,
+// as a list's Reorder reports a drop. The Inbox stays last and hidden.
+func (a *App) ReorderProjects(ctx context.Context, rows []int, to int) error {
+	visible := make([]domain.Project, 0, len(a.Projects))
+	var inbox *domain.Project
+	for i := range a.Projects {
+		p := a.Projects[i]
+		if isInboxName(p.Name) {
+			inbox = &p
+			continue
+		}
+		visible = append(visible, p)
+	}
+	moved := make([]domain.Project, 0, len(rows))
+	seen := make(map[int]bool, len(rows))
+	for _, r := range rows {
+		if r < 0 || r >= len(visible) || seen[r] {
+			continue
+		}
+		seen[r] = true
+		moved = append(moved, visible[r])
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	rest := make([]domain.Project, 0, len(visible)-len(moved))
+	for i, p := range visible {
+		if !seen[i] {
+			rest = append(rest, p)
+		}
+	}
+	insert := to
+	for r := range seen {
+		if r < to {
+			insert--
+		}
+	}
+	if insert < 0 {
+		insert = 0
+	}
+	if insert > len(rest) {
+		insert = len(rest)
+	}
+	ordered := make([]domain.Project, 0, len(visible))
+	ordered = append(ordered, rest[:insert]...)
+	ordered = append(ordered, moved...)
+	ordered = append(ordered, rest[insert:]...)
+
+	ids := make([]string, 0, len(a.Projects))
+	for _, p := range ordered {
+		ids = append(ids, p.ID)
+	}
+	if inbox != nil {
+		ids = append(ids, inbox.ID)
+	}
+	if err := a.store.SetProjectRanks(ctx, ids); err != nil {
+		return err
+	}
+	a.Status = "status.project_moved"
+	return a.Reload(ctx)
+}
+
 // MoveProject swaps a project with its neighbor in the sidebar. The Inbox
 // is hidden and kept last.
 func (a *App) MoveProject(ctx context.Context, id string, delta int) error {
