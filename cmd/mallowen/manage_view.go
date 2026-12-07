@@ -31,6 +31,7 @@ func (u *uiApp) openManage() {
 		u.manageEditing = ""
 		u.manageConfirm = ""
 		u.manageDraft = ""
+		u.manageInputFocus = false
 	})
 }
 
@@ -49,6 +50,13 @@ func isInboxProjectName(name string) bool {
 
 func (u *uiApp) manageView(c *ui.Context) {
 	c.SetTheme(u.palette(c))
+	// Escape closes, unless a row is being renamed or the composer holds the
+	// keyboard: there Escape takes the text away first.
+	closeOnEscape(c, u.manageWin != nil && u.manageEditing == "" && !u.manageInputFocus, func() {
+		if u.manageWin != nil {
+			u.manageWin.Close()
+		}
+	})
 	ui.Column(c).Fill().Background(c.Theme().Background).Padding(22, 24, 18).Gap(14).Children(func() {
 		ui.Text(c, u.t("app.manage")).FontSize(21).Bold()
 		tabs := []string{u.t("app.projects"), u.t("app.tags")}
@@ -88,9 +96,16 @@ func (u *uiApp) manageComposer(c *ui.Context) {
 			u.addManaged()
 		}
 		in := ui.TextInput(c, &u.manageDraft).Height(30).Grow(1).Placeholder(placeholder)
+		u.manageInputFocus = in.Focused()
 		in.OnTextKey(func(k ui.TextKey) bool {
 			if k.Key != ui.KeyEscape {
 				return false
+			}
+			if strings.TrimSpace(u.manageDraft) == "" {
+				if u.manageWin != nil {
+					u.manageWin.Close()
+				}
+				return true
 			}
 			u.manageDraft = ""
 			return true

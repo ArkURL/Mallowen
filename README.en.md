@@ -39,6 +39,7 @@ desktop shell. Mallowen goes the other way:
 - Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; pictures show as their own block rather than as bracketed alt text, including ones pasted back from a comment
 - Comment keys: Enter for a new line, ⌘Enter to send
 - Image cleanup: unreferenced picture files are swept at launch and after a comment is deleted
+- Settings, Activity and Manage close on Escape; while renaming or recording a shortcut, Escape cancels that first
 - Reminders through macOS local notifications, fired by the system even when the app is closed
 - Chinese and English UI, Chinese by default
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data

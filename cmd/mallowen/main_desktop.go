@@ -59,6 +59,7 @@ type uiApp struct {
 	manageEditing    string
 	manageDraft      string
 	manageConfirm    string
+	manageInputFocus bool
 	completedRange   int
 	completedProject string
 
@@ -339,6 +340,15 @@ func (u *uiApp) insertImage(doc *richtext.Document, data []byte, name string) bo
 	})
 	u.app.Status = "status.image_added"
 	return true
+}
+
+// closeOnEscape makes Escape close a window, while ok says it should: a
+// window whose row is being renamed or whose input holds the keyboard
+// leaves Escape to that control.
+func closeOnEscape(c *ui.Context, ok bool, close func()) {
+	if ok && close != nil {
+		c.OnWindowShortcut(0, ui.KeyEscape, close)
+	}
 }
 
 // shortcutMod is the modifier that pairs with a shortcut key on this system.

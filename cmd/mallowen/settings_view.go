@@ -31,7 +31,11 @@ func (u *uiApp) openSettings() {
 		Content:   ui.View(u.settingsView),
 	})
 	u.settingsWin = w
-	w.OnClosed(func() { u.settingsWin = nil })
+	w.OnClosed(func() {
+		u.settingsWin = nil
+		u.recordingShortcut = ""
+		u.shortcutDraft = ""
+	})
 }
 
 func (u *uiApp) saveSettings() {
@@ -57,6 +61,13 @@ func indexOf(options []string, value string) int {
 
 func (u *uiApp) settingsView(c *ui.Context) {
 	c.SetTheme(u.palette(c))
+	// Escape closes, unless a shortcut is being recorded, whose Escape
+	// cancels the recording instead.
+	closeOnEscape(c, u.settingsWin != nil && u.recordingShortcut == "", func() {
+		if u.settingsWin != nil {
+			u.settingsWin.Close()
+		}
+	})
 	ui.Row(c).Fill().Children(func() {
 		ui.Column(c).Width(200).AlignSelf(ui.Stretch).Padding(18, 12, 12, 12).Gap(3).Background(c.Theme().SurfaceHover).Children(func() {
 			ui.Text(c, u.t("settings.title")).FontSize(13).Bold().Padding(0, 8, 14, 8)

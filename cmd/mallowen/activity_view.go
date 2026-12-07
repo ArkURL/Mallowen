@@ -150,6 +150,11 @@ func (u *uiApp) filteredActivity() []app.Activity {
 
 func (u *uiApp) activityView(c *ui.Context) {
 	c.SetTheme(u.palette(c))
+	closeOnEscape(c, u.activityWin != nil, func() {
+		if u.activityWin != nil {
+			u.activityWin.Close()
+		}
+	})
 	ui.Column(c).Fill().Background(c.Theme().Background).Padding(22, 24, 18).Gap(10).Children(func() {
 		ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 			ui.Text(c, u.t("app.activity")).FontSize(21).Bold()
