@@ -381,6 +381,17 @@ func (u *uiApp) hydrateAttachments() {
 	}
 }
 
+// cleanupAttachments removes the pictures no comment uses any more, as one
+// whose only comment was just deleted.
+func (u *uiApp) cleanupAttachments() {
+	if u.attachments == nil {
+		return
+	}
+	if _, _, err := u.attachments.Cleanup(context.Background()); err != nil {
+		log.Println("attachments cleanup:", err)
+	}
+}
+
 func (u *uiApp) pasteImage() bool {
 	data := mygo.Clipboard.ReadImage()
 	if len(data) == 0 {
@@ -2205,6 +2216,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
 								u.fail(err)
 							}
+							u.cleanupAttachments()
 						}
 					})
 					card.Children(func() {
@@ -2312,6 +2324,11 @@ func main() {
 		atts, err := attachments.New(st, filepath.Join(dir, "blobs"))
 		if err != nil {
 			log.Fatal(err)
+		}
+		if rows, files, cerr := atts.Cleanup(ctx); cerr != nil {
+			log.Println("attachments cleanup:", cerr)
+		} else if rows+files > 0 {
+			log.Printf("attachments cleanup: %d rows, %d files", rows, files)
 		}
 		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
 		u.list.MoveAnimation = &ui.Snappy

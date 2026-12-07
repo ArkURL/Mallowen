@@ -38,6 +38,7 @@ desktop shell. Mallowen goes the other way:
 - Rich-text comments: bold, italic, lists, links, headings
 - Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; linked pictures pasted back from a comment render as images
 - Comment keys: Enter for a new line, ⌘Enter to send
+- Image cleanup: unreferenced picture files are swept at launch and after a comment is deleted
 - Reminders through macOS local notifications, fired by the system even when the app is closed
 - Chinese and English UI, Chinese by default
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data

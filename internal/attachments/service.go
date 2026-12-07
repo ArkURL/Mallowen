@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/domain"
@@ -75,4 +77,108 @@ func (s *Service) path(sha string) string {
 		return filepath.Join(s.dir, sha)
 	}
 	return filepath.Join(s.dir, sha[:2], sha)
+}
+
+// attachmentURL is how a comment refers to a stored picture.
+const attachmentURL = "mallowen://attachment/"
+
+// cleanupGrace keeps a paste made moments ago from being swept by a cleanup
+// running beside it: its file is written before its row.
+const cleanupGrace = 10 * time.Minute
+
+// Cleanup removes the attachments no comment refers to, then the picture
+// files no attachment refers to. It reports how many of each it removed.
+// Rows and files younger than the grace period stay, for a paste still in
+// progress or a comment not sent yet.
+func (s *Service) Cleanup(ctx context.Context) (rows, files int, err error) {
+	return s.cleanup(ctx, cleanupGrace)
+}
+
+// cleanup is Cleanup with a caller's grace period, as a test keeping none.
+func (s *Service) cleanup(ctx context.Context, grace time.Duration) (rows, files int, err error) {
+	comments, err := s.store.ListAllComments(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	referenced := make(map[string]bool)
+	for _, c := range comments {
+		eachAttachmentID(c.BodyMD, func(id string) {
+			referenced[id] = true
+		})
+	}
+	list, err := s.store.ListAttachments(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	now := time.Now()
+	live := make(map[string]bool, len(list))
+	for _, a := range list {
+		if referenced[a.ID] || now.Sub(time.UnixMicro(a.CreatedAt)) < grace {
+			live[a.Sha256] = true
+			continue
+		}
+		if err := s.store.DeleteAttachment(ctx, a.ID); err != nil {
+			return rows, files, err
+		}
+		rows++
+	}
+
+	err = filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if len(name) != 64 || strings.HasSuffix(name, ".tmp") {
+			return nil
+		}
+		if live[name] {
+			return nil
+		}
+		info, infoErr := d.Info()
+		if infoErr != nil || now.Sub(info.ModTime()) < grace {
+			return nil
+		}
+		if os.Remove(path) == nil {
+			files++
+		}
+		return nil
+	})
+	if err != nil {
+		return rows, files, err
+	}
+	// Keep the two-letter folders only while they hold pictures.
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		return rows, files, err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			_ = os.Remove(filepath.Join(s.dir, e.Name()))
+		}
+	}
+	return rows, files, nil
+}
+
+// eachAttachmentID calls fn for each attachment a Markdown or HTML comment
+// refers to, as ![name](mallowen://attachment/id) or src="mallowen://attachment/id".
+func eachAttachmentID(body string, fn func(string)) {
+	for {
+		i := strings.Index(body, attachmentURL)
+		if i < 0 {
+			return
+		}
+		body = body[i+len(attachmentURL):]
+		end := strings.IndexFunc(body, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-')
+		})
+		id := body
+		if end >= 0 {
+			id, body = body[:end], body[end:]
+		} else {
+			body = ""
+		}
+		if id != "" {
+			fn(id)
+		}
+	}
 }

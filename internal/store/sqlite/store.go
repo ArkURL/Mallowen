@@ -677,6 +677,31 @@ func (s *Store) CreateAttachment(ctx context.Context, a domain.Attachment) error
 	return err
 }
 
+// ListAttachments returns the attachments not deleted, oldest first.
+func (s *Store) ListAttachments(ctx context.Context) ([]domain.Attachment, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, sha256, mime, bytes, width, height, filename, created_at
+		FROM attachment WHERE deleted_at = 0 ORDER BY created_at`)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Attachment, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Attachment{
+			ID: asString(r[0]), Sha256: asString(r[1]), Mime: asString(r[2]),
+			Bytes: asInt(r[3]), Width: int(asInt(r[4])), Height: int(asInt(r[5])),
+			Filename: asString(r[6]), CreatedAt: asInt(r[7]),
+		})
+	}
+	return out, nil
+}
+
+// DeleteAttachment removes an attachment's row. Its file goes when no row
+// refers to it any more (see attachments.Service.Cleanup).
+func (s *Store) DeleteAttachment(ctx context.Context, id string) error {
+	_, err := s.db.Execute(ctx, "DELETE FROM attachment WHERE id = ?", id)
+	return err
+}
+
 func (s *Store) GetAttachment(ctx context.Context, id string) (domain.Attachment, error) {
 	rows, err := s.db.Query(ctx, `SELECT id, sha256, mime, bytes, width, height, filename, created_at
 		FROM attachment WHERE id = ? AND deleted_at = 0`, id)
