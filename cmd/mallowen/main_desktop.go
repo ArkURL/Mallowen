@@ -12,13 +12,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/command"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/richtext"
@@ -91,7 +91,7 @@ type uiApp struct {
 	focusSubtask      bool
 	recordingShortcut string
 	shortcutDraft     string
-	paletteState      command.State
+	spotlight         searchState
 	commentEditID     string
 	commentEditDoc    *richtext.Document
 	commentEditFocus  bool
@@ -1333,46 +1333,255 @@ func (u *uiApp) content(c *ui.Context) {
 	})
 }
 
+// searchState is the ⌘K palette: what is typed, the results and the row
+// chosen.
+type searchState struct {
+	open    bool
+	query   string
+	sel     int
+	results []domain.Todo
+	list    ui.ListState
+	dirty   bool
+	move    bool
+	focus   bool
+}
+
 // openSearchPalette shows the search over every unfinished todo.
 func (u *uiApp) openSearchPalette() {
-	u.paletteState.Open = true
-	u.paletteState.Query = ""
+	u.spotlight.open = true
+	u.spotlight.query = ""
+	u.spotlight.sel = 0
+	u.spotlight.dirty = true
+	u.spotlight.move = true
+	u.spotlight.focus = true
 }
 
 // searchPalette is the Spotlight-like search: typing filters every
 // unfinished todo by its title, tags and project; Enter opens the chosen
 // one and Escape closes it.
 func (u *uiApp) searchPalette(c *ui.Context) {
-	u.paletteState.Label = u.t("app.search_title")
-	u.paletteState.Placeholder = u.t("app.search_palette_hint")
-	u.paletteState.EmptyText = u.t("app.search_palette_empty")
-	items := make([]command.Item, 0, len(u.app.AllTodos))
+	if !u.spotlight.open {
+		return
+	}
+	th := c.Theme()
+	ui.DialogBase(c, &u.spotlight.open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.30))
+		panel.Width(600).MaxWidthPercent(100).MaxHeightPercent(100).Padding(0).Gap(0).
+			Background(th.Background).Border(1, th.Border).Radius(14).Label(u.t("app.search_title"))
+		ui.Row(c).AlignSelf(ui.Stretch).Height(54).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+			components.Icon(c, lucide.Search).Size(16, 16).TextColor(th.TextMuted)
+			in := ui.TextInput(c, &u.spotlight.query).Height(30).Grow(1).
+				Placeholder(u.t("app.search_palette_hint")).Label(u.t("app.search_title"))
+			in.Background(ui.RGBA(0, 0, 0, 0)).Border(0, th.Border)
+			in.OnTextKey(u.searchKey)
+			in.OnSubmit(u.openSelectedResult)
+			if in.Changed() {
+				u.spotlight.dirty = true
+			}
+			if u.spotlight.focus {
+				in.AutoFocus()
+				u.spotlight.focus = false
+			}
+			u.kbd(c, "esc")
+		})
+		if u.spotlight.dirty {
+			u.spotlight.dirty = false
+			u.spotlight.results = u.searchTodos(u.spotlight.query)
+			u.spotlight.sel = 0
+			u.spotlight.move = true
+		}
+		if u.spotlight.sel >= len(u.spotlight.results) {
+			u.spotlight.sel = max(0, len(u.spotlight.results)-1)
+		}
+		ui.Divider(c)
+		if len(u.spotlight.results) == 0 {
+			ui.Column(c).AlignSelf(ui.Stretch).Height(132).Center().Gap(7).Children(func() {
+				components.Icon(c, lucide.Search).Size(22, 22).TextColor(th.TextMuted.Alpha(0.55))
+				ui.Text(c, u.t("app.search_palette_empty")).FontSize(11).TextColor(th.TextMuted)
+			})
+		} else {
+			height := min(float32(len(u.spotlight.results))*46, 336)
+			u.spotlight.list.Key = func(i int) any {
+				if i < 0 || i >= len(u.spotlight.results) {
+					return nil
+				}
+				return u.spotlight.results[i].ID
+			}
+			if u.spotlight.move {
+				u.spotlight.list.ScrollIntoView(u.spotlight.sel)
+				u.spotlight.move = false
+			}
+			ui.List(c, &u.spotlight.list, len(u.spotlight.results), func(i int) {
+				u.searchRow(c, i)
+			}).Height(height).Padding(0, 8, 0, 8)
+		}
+		ui.Divider(c)
+		ui.Row(c).AlignSelf(ui.Stretch).Height(38).Padding(0, 14).Gap(6).AlignItems(ui.Center).Children(func() {
+			u.kbd(c, "↑↓")
+			ui.Text(c, u.t("app.search_move")).FontSize(9.5).TextColor(th.TextMuted)
+			u.kbd(c, "↵")
+			ui.Text(c, u.t("app.search_open")).FontSize(9.5).TextColor(th.TextMuted)
+			u.kbd(c, "esc")
+			ui.Text(c, u.t("app.search_close")).FontSize(9.5).TextColor(th.TextMuted)
+		})
+	})
+}
+
+// searchTodos filters every unfinished todo by the space-separated words of
+// query: a title that starts with one, then a title that holds it, then tags
+// and the project.
+func (u *uiApp) searchTodos(query string) []domain.Todo {
+	terms := strings.Fields(strings.ToLower(query))
+	type ranked struct {
+		todo  domain.Todo
+		score int
+	}
+	kept := make([]ranked, 0, len(u.app.AllTodos))
 	for _, t := range u.app.AllTodos {
 		if t.DeletedAt != 0 || t.Status != 0 {
 			continue
 		}
-		detail := ""
+		title := strings.ToLower(t.Title)
+		tags := strings.ToLower(strings.ReplaceAll(t.Tags, ",", " "))
+		project := ""
 		if p := u.app.Project(t.ProjectID); p != nil {
-			detail = u.projectLabel(*p)
+			project = strings.ToLower(u.projectLabel(*p))
 		}
-		if t.DueAt > 0 {
-			due := u.dueLabel(time.UnixMicro(t.DueAt))
-			if detail != "" {
-				detail = due + " · " + detail
-			} else {
-				detail = due
+		score, ok := 0, true
+		for _, term := range terms {
+			switch {
+			case strings.HasPrefix(title, term):
+			case strings.Contains(title, term):
+				score += 1
+			case strings.Contains(tags, term):
+				score += 3
+			case strings.Contains(project, term):
+				score += 4
+			default:
+				ok = false
+			}
+			if !ok {
+				break
 			}
 		}
-		keywords := strings.ReplaceAll(t.Tags, ",", " ")
-		if detail != "" {
-			keywords += " " + detail
+		if ok {
+			kept = append(kept, ranked{todo: t, score: score})
 		}
-		items = append(items, command.Item{ID: t.ID, Title: t.Title, Detail: detail, Keywords: keywords})
 	}
-	id, ok := command.Palette(c, &u.paletteState, items)
-	if !ok {
+	sort.SliceStable(kept, func(i, j int) bool {
+		if kept[i].score != kept[j].score {
+			return kept[i].score < kept[j].score
+		}
+		a, b := kept[i].todo, kept[j].todo
+		if a.DueAt != b.DueAt {
+			if a.DueAt == 0 {
+				return false
+			}
+			if b.DueAt == 0 {
+				return true
+			}
+			return a.DueAt < b.DueAt
+		}
+		return a.Rank < b.Rank
+	})
+	out := make([]domain.Todo, len(kept))
+	for i := range kept {
+		out[i] = kept[i].todo
+	}
+	return out
+}
+
+// searchRow is one result: its circle, title, due and project.
+func (u *uiApp) searchRow(c *ui.Context, i int) {
+	if i < 0 || i >= len(u.spotlight.results) {
 		return
 	}
+	t := u.spotlight.results[i]
+	th := c.Theme()
+	chosen := i == u.spotlight.sel
+	row := ui.Row(c).AlignSelf(ui.Stretch).Height(46).Padding(0, 10).Gap(10).Radius(8).
+		Cursor(ui.CursorPointer).Label(t.Title)
+	if chosen {
+		row.Background(th.Accent.Alpha(0.10))
+	} else if row.Hovered() {
+		row.Background(th.Surface)
+	}
+	row.Children(func() {
+		box := ui.Column(c).Width(15).Height(15).Radius(8)
+		if chosen {
+			box.Border(1.5, th.Accent)
+		} else {
+			box.Border(1.5, th.TextMuted.Alpha(0.45))
+		}
+		ui.Column(c).Grow(1).Gap(2).MinWidth(0).Children(func() {
+			title := ui.Text(c, t.Title).FontSize(12.5).SingleLine()
+			if chosen {
+				title.TextColor(th.Accent)
+			}
+			meta := ui.Row(c).Gap(6)
+			meta.Children(func() {
+				if t.DueAt > 0 {
+					u.chip(c, lucide.Clock, u.dueLabel(time.UnixMicro(t.DueAt)), false)
+				}
+				if p := u.app.Project(t.ProjectID); p != nil {
+					ui.Text(c, u.projectLabel(*p)).FontSize(9.5).TextColor(th.TextMuted)
+				}
+			})
+		})
+		if chosen {
+			components.Icon(c, lucide.CornerDownLeft).Size(12, 12).TextColor(th.Accent)
+		}
+	})
+	row.OnClick(func() { u.openSearchResult(t.ID) })
+}
+
+// kbd is a key cap, as the palette's hints show one.
+func (u *uiApp) kbd(c *ui.Context, label string) ui.Element {
+	k := ui.Text(c, label).FontSize(9).TextColor(c.Theme().TextMuted)
+	k.Height(18).Padding(0, 5).Radius(4).Background(c.Theme().Surface).Border(1, c.Theme().Border)
+	return k
+}
+
+// searchKey moves the choice and closes the palette; other keys type.
+func (u *uiApp) searchKey(k ui.TextKey) bool {
+	last := len(u.spotlight.results) - 1
+	switch k.Key {
+	case ui.KeyDown:
+		if u.spotlight.sel < last {
+			u.spotlight.sel++
+			u.spotlight.move = true
+		}
+		return true
+	case ui.KeyUp:
+		if u.spotlight.sel > 0 {
+			u.spotlight.sel--
+			u.spotlight.move = true
+		}
+		return true
+	case ui.KeyPageDown:
+		u.spotlight.sel = min(last, u.spotlight.sel+8)
+		u.spotlight.move = true
+		return true
+	case ui.KeyPageUp:
+		u.spotlight.sel = max(0, u.spotlight.sel-8)
+		u.spotlight.move = true
+		return true
+	case ui.KeyEscape:
+		u.spotlight.open = false
+		return true
+	}
+	return false
+}
+
+func (u *uiApp) openSelectedResult() {
+	if u.spotlight.sel < 0 || u.spotlight.sel >= len(u.spotlight.results) {
+		return
+	}
+	u.openSearchResult(u.spotlight.results[u.spotlight.sel].ID)
+}
+
+func (u *uiApp) openSearchResult(id string) {
+	u.spotlight.open = false
 	if !u.revealTodo(context.Background(), id) {
 		u.fail(errors.New("todo not found"))
 	}
@@ -1411,9 +1620,49 @@ func (u *uiApp) revealTodo(ctx context.Context, id string) bool {
 		u.fail(err)
 		return false
 	}
+	// Open every parent, so a nested todo is on screen rather than folded
+	// away under a closed row.
+	for parent := t.ParentID; parent != ""; {
+		u.outline.Open.Add(parent)
+		p := u.locateTodo(parent)
+		if p == nil {
+			break
+		}
+		parent = p.ParentID
+	}
 	u.outline.Open.Add(id)
 	u.draftFor = ""
+	u.scrollToTodo(id)
 	return true
+}
+
+// scrollToTodo brings the todo's row into view in whichever list shows it.
+func (u *uiApp) scrollToTodo(id string) {
+	if u.app.View.Flat() {
+		for i, t := range u.app.Todos {
+			if t.ID == id {
+				u.list.ScrollIntoView(i)
+				return
+			}
+		}
+		return
+	}
+	index := 0
+	var walk func(ids []string) bool
+	walk = func(ids []string) bool {
+		for _, rid := range ids {
+			if rid == id {
+				u.outline.List.ScrollIntoView(index)
+				return true
+			}
+			index++
+			if u.outline.Open.Has(rid) && walk(u.app.Children(rid)) {
+				return true
+			}
+		}
+		return false
+	}
+	walk(u.app.Roots())
 }
 
 // openTodo selects a todo and records the previous one, clearing any forward

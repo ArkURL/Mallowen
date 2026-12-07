@@ -3,10 +3,13 @@
 package main
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/arkurl/Mallowen/internal/app"
 )
 
 func TestSearchPaletteOpensAndFinds(t *testing.T) {
@@ -17,14 +20,14 @@ func TestSearchPaletteOpensAndFinds(t *testing.T) {
 
 	tt.Key(shortcutMod(), ui.KeyK)
 	tt.Frame()
-	if !u.paletteState.Open {
+	if !u.spotlight.open {
 		t.Fatal("the search shortcut did not open the palette")
 	}
 	tt.Type("会议")
 	tt.Frame()
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	if u.paletteState.Open {
+	if u.spotlight.open {
 		t.Fatal("choosing a result left the palette open")
 	}
 	todo := u.app.Todo(u.app.SelectedTodo)
@@ -96,5 +99,55 @@ func TestCommentEditAndDelete(t *testing.T) {
 		if c.ID == id {
 			t.Fatal("the comment was not deleted")
 		}
+	}
+}
+func TestSearchRevealsNestedTodo(t *testing.T) {
+	u := previewUI(t)
+	ctx := context.Background()
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+
+	var project string
+	for _, p := range u.app.Projects {
+		if p.Name == "产品发布" {
+			project = p.ID
+		}
+	}
+	if project == "" {
+		t.Fatal("preview project missing")
+	}
+	if err := u.app.SelectProject(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	parent, err := u.app.AddTodo(ctx, "父任务 深度", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := u.app.AddTodo(ctx, "子任务 隐藏", parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.app.OpenView(ctx, app.ViewToday); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	tt.Key(shortcutMod(), ui.KeyK)
+	tt.Frame()
+	tt.Type("隐藏")
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	tt.Frame()
+
+	if u.app.SelectedTodo != child {
+		t.Fatalf("selected = %q, want %q", u.app.SelectedTodo, child)
+	}
+	if !u.outline.Open.Has(parent) {
+		t.Fatal("the parent was left folded")
+	}
+	if _, ok := tt.Find("子任务 隐藏"); !ok {
+		t.Fatalf("the nested todo is not on screen: %q", tt.Texts())
 	}
 }

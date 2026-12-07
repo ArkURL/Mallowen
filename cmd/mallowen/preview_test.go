@@ -234,8 +234,9 @@ func TestPreview(t *testing.T) {
 	pgt := ui.NewTester(pg.previewView, 1340, 840)
 	styleTester(pgt)
 	pgt.Frame()
-	pg.paletteState.Open = true
-	pg.paletteState.Query = "设计"
+	pg.spotlight.open = true
+	pg.spotlight.query = "设计"
+	pg.spotlight.dirty = true
 	pgt.Frame()
 	savePreview(t, pgt, "/tmp/mallowen-palette.png")
 

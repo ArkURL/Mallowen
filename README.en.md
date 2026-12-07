@@ -44,7 +44,7 @@ desktop shell. Mallowen goes the other way:
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
 - Today and Inbox smart views; Upcoming shows a seven-day strip with a per-day agenda
 - Global search across todo titles, notes and comments
-- Search palette: ⌘K opens a command palette over every unfinished todo, matching titles, tags and projects; Enter opens one
+- Search palette: ⌘K opens a command palette over every unfinished todo, matching titles, tags and projects; Enter opens one, expanding its parents and scrolling it into view
 - Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder, move it to a project or delete
 - Inbox holds uncategorized captures; “Move to project” files a task and its subtasks into a project
 - Drag projects in the sidebar to reorder them; dragging near the edges scrolls the list
