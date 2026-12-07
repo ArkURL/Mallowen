@@ -52,4 +52,13 @@ func TestCommentClipboardEmbedsImages(t *testing.T) {
 	if strings.Contains(text, "粘贴的图片") {
 		t.Fatalf("plain text kept the picture's name: %q", text)
 	}
+
+	// Apps that take a picture from the clipboard rather than rich text.
+	images := u.commentImages(u.app.Comments[len(u.app.Comments)-1])
+	if len(images) == 0 {
+		t.Fatal("no picture for a picture-taking app")
+	}
+	if _, err := png.Decode(bytes.NewReader(images[0])); err != nil {
+		t.Fatalf("picture is not PNG: %v", err)
+	}
 }

@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -602,41 +601,20 @@ func imagesAlone(in []parser.Inline) bool {
 	return n > 0
 }
 
-// commentClipboard returns a comment as rich HTML, its pictures embedded as
-// data URLs so the clipboard carries them, and as plain text.
-func (u *uiApp) commentClipboard(cm domain.Comment) (string, string) {
-	doc := richtext.NewDocument(richtext.ParseMarkdown(cm.BodyMD))
-	txt := doc.Text()
-	html := txt.HTML()
-	if u.attachments != nil {
-		ctx := context.Background()
-		for _, run := range txt.Runs(0, txt.Len()) {
-			at := run.Attributes.Attachment
-			if at == nil {
-				continue
-			}
-			id, ok := strings.CutPrefix(at.URL, attachmentPrefix)
-			if !ok {
-				continue
-			}
-			_, data, err := u.attachments.Get(ctx, id)
-			if err != nil {
-				continue
-			}
-			dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data)
-			html = strings.ReplaceAll(html, "src=\""+at.URL+"\"", "src=\""+dataURL+"\"")
-		}
-	}
-	return html, txt.PlainText()
-}
-
 // copyComment puts a comment's words and pictures on the clipboard.
 func (u *uiApp) copyComment(c *ui.Context, cm domain.Comment) {
 	html, text := u.commentClipboard(cm)
-	err := mygo.Clipboard.Write(transfer.New(transfer.NewItem(
+	items := []transfer.Item{transfer.NewItem(
 		transfer.Bytes(transfer.HTML, []byte(html)),
 		transfer.Bytes(transfer.Text, []byte(text)),
-	)))
+	)}
+	// The pictures as well, each an item of its own, for apps that take a
+	// picture rather than rich text: a rich text view reads the first item,
+	// so they are no duplicates there.
+	for _, img := range u.commentImages(cm) {
+		items = append(items, transfer.NewItem(transfer.Bytes(transfer.PNG, img)))
+	}
+	err := mygo.Clipboard.Write(transfer.New(items...))
 	if err != nil {
 		u.fail(err)
 		return
