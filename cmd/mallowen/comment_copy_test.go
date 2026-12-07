@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"strings"
 	"testing"
@@ -54,11 +55,11 @@ func TestCommentClipboardEmbedsImages(t *testing.T) {
 	}
 
 	// Apps that take a picture from the clipboard rather than rich text.
-	images := u.commentImages(u.app.Comments[len(u.app.Comments)-1])
+	images := u.commentPictures(u.app.Comments[len(u.app.Comments)-1])
 	if len(images) == 0 {
 		t.Fatal("no picture for a picture-taking app")
 	}
-	if _, err := png.Decode(bytes.NewReader(images[0])); err != nil {
-		t.Fatalf("picture is not PNG: %v", err)
+	if _, err := jpeg.Decode(bytes.NewReader(images[0])); err != nil {
+		t.Fatalf("picture is not JPEG: %v", err)
 	}
 }

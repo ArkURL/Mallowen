@@ -94,6 +94,7 @@ type uiApp struct {
 	shortcutDraft     string
 	spotlight         searchState
 	md                markdown.Options
+	clipPreviews      map[string][]byte
 	commentEditID     string
 	commentEditDoc    *richtext.Document
 	commentEditFocus  bool
@@ -611,8 +612,8 @@ func (u *uiApp) copyComment(c *ui.Context, cm domain.Comment) {
 	// The pictures as well, each an item of its own, for apps that take a
 	// picture rather than rich text: a rich text view reads the first item,
 	// so they are no duplicates there.
-	for _, img := range u.commentImages(cm) {
-		items = append(items, transfer.NewItem(transfer.Bytes(transfer.PNG, img)))
+	for _, img := range u.commentPictures(cm) {
+		items = append(items, transfer.NewItem(transfer.Bytes(transfer.Format("image/jpeg"), img)))
 	}
 	err := mygo.Clipboard.Write(transfer.New(items...))
 	if err != nil {
