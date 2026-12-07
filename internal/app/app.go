@@ -396,6 +396,15 @@ func (a *App) EditComment(ctx context.Context, id, body string) error {
 	return a.Reload(ctx)
 }
 
+// RestoreComment brings back a comment deleted by mistake.
+func (a *App) RestoreComment(ctx context.Context, id string) error {
+	if err := a.store.RestoreComment(ctx, id); err != nil {
+		return err
+	}
+	a.Status = "status.comment_restored"
+	return a.Reload(ctx)
+}
+
 func (a *App) DeleteComment(ctx context.Context, id string) error {
 	if err := a.store.DeleteComment(ctx, id); err != nil {
 		return err

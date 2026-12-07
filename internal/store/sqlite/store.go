@@ -628,6 +628,18 @@ func (s *Store) UpdateComment(ctx context.Context, id, bodyMD string) error {
 	return err
 }
 
+// RestoreComment takes a comment back from deletion.
+func (s *Store) RestoreComment(ctx context.Context, id string) error {
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE comment SET deleted_at = 0, updated_at = ? WHERE id = ?",
+		Args: []any{now, id},
+	}}
+	stmts = append(stmts, s.record("comment", id, "deleted_at", 0)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) DeleteComment(ctx context.Context, id string) error {
 	now := time.Now().UnixMicro()
 	stmts := []mysqlite.Statement{{

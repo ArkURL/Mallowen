@@ -673,16 +673,35 @@ func (u *uiApp) saveCommentEdit() {
 	u.cleanupAttachments()
 }
 
-func (u *uiApp) deleteComment(id string) {
+// deleteComment removes a comment and offers to take it back; its pictures
+// are swept only once the undo could no longer restore it.
+func (u *uiApp) deleteComment(c *ui.Context, cm domain.Comment) {
 	ctx := context.Background()
-	if err := u.app.DeleteComment(ctx, id); err != nil {
+	if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
 		u.fail(err)
 		return
 	}
-	if u.commentEditID == id {
+	if u.commentEditID == cm.ID {
 		u.cancelCommentEdit()
 	}
-	u.cleanupAttachments()
+	c.ToastAction(u.t("status.comment_deleted"), u.t("app.undo"), func() {
+		if err := u.app.RestoreComment(context.Background(), cm.ID); err != nil {
+			u.fail(err)
+		}
+	})
+	u.sweepAttachmentsLater()
+}
+
+// sweepAttachmentsLater cleans the pictures of a deleted comment after the
+// toast's undo has gone, so that an undo still finds them.
+func (u *uiApp) sweepAttachmentsLater() {
+	if u.win == nil {
+		return
+	}
+	win := u.win
+	time.AfterFunc(12*time.Second, func() {
+		win.Update(u.cleanupAttachments)
+	})
 }
 
 func (u *uiApp) switchLanguage() {
@@ -2692,7 +2711,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							u.startCommentEdit(cm)
 						}
 						if menuEntry(m, "delete", u.t("app.delete_comment"), lucide.Trash).Danger().Chosen() {
-							u.deleteComment(cm.ID)
+							u.deleteComment(c, cm)
 						}
 					})
 					card.Children(func() {
@@ -2708,7 +2727,7 @@ func (u *uiApp) detail(c *ui.Context) {
 									u.startCommentEdit(cm)
 								}
 								if u.commentIcon(c, lucide.Trash, u.t("app.delete_comment")).Clicked() {
-									u.deleteComment(cm.ID)
+									u.deleteComment(c, cm)
 								}
 							}
 						})
