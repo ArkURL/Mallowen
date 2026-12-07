@@ -332,6 +332,55 @@ func (u *uiApp) insertImage(data []byte, name string) bool {
 	return true
 }
 
+// shortcutMod is the modifier that pairs with a shortcut key on this system.
+func shortcutMod() ui.Modifiers {
+	if runtime.GOOS == "darwin" {
+		return ui.Cmd
+	}
+	return ui.Ctrl
+}
+
+// hydrateAttachments fills in the images of the editor's attachments that
+// were pasted as a link to a stored picture, as a comment copied from the
+// app carries one, so they show as pictures rather than their names.
+func (u *uiApp) hydrateAttachments() {
+	if u.doc == nil {
+		return
+	}
+	type linked struct {
+		start int
+		url   string
+	}
+	var missing []linked
+	txt := u.doc.Text()
+	for i, run := range txt.Runs(0, txt.Len()) {
+		at := run.Attributes.Attachment
+		if at == nil || at.Image != nil || !strings.HasPrefix(at.URL, attachmentPrefix) {
+			continue
+		}
+		missing = append(missing, linked{start: i, url: at.URL})
+	}
+	for _, l := range missing {
+		src, err := u.loadImage(l.url)
+		if err != nil {
+			continue
+		}
+		attrs := u.doc.Text().AttributesAt(l.start)
+		if attrs.Attachment == nil || attrs.Attachment.URL != l.url || attrs.Attachment.Image != nil {
+			continue
+		}
+		next := *attrs.Attachment
+		next.Image = src
+		attrs.Attachment = &next
+		start := l.start
+		// Format keeps an attachment as it was, so the picture replaces the
+		// object character with the same rune carrying the loaded image.
+		u.doc.Edit(func(e *richtext.Edit) {
+			e.ReplaceString(start, start+1, string(richtext.ObjectReplacement), attrs)
+		})
+	}
+}
+
 func (u *uiApp) pasteImage() bool {
 	data := mygo.Clipboard.ReadImage()
 	if len(data) == 0 {
@@ -2170,8 +2219,18 @@ func (u *uiApp) detail(c *ui.Context) {
 		})
 
 		ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+			u.hydrateAttachments()
 			richtext.Editor(c, u.doc, richtext.EditorOptions{
 				Placeholder: u.t("app.comment_hint"),
+				OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+					// A picture on the clipboard becomes an attachment of
+					// its own, drawn in the editor; other pastes stay the
+					// editor's.
+					if key == ui.KeyV && (mods == shortcutMod() || mods == shortcutMod()|ui.Shift) {
+						return u.pasteImage()
+					}
+					return false
+				},
 				OnCommand: func(name string) bool {
 					if name == "paste" && u.pasteImage() {
 						return true
@@ -2179,12 +2238,15 @@ func (u *uiApp) detail(c *ui.Context) {
 					return false
 				},
 			}).MinHeight(76)
-			ui.Row(c).Children(func() {
+			ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+				ui.Text(c, u.t("app.comment_send_hint")).FontSize(9.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
 				ui.Spacer(c)
 				if ui.PrimaryButton(c, u.t("app.send")).Clicked() {
 					u.submitComment(t.ID)
 				}
 			})
+		}).OnShortcut(shortcutMod(), ui.KeyEnter, func() {
+			u.submitComment(t.ID)
 		})
 	})
 }

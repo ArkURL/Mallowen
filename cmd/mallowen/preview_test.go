@@ -14,6 +14,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/arkurl/Mallowen/internal/app"
+	"github.com/arkurl/Mallowen/internal/attachments"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
 )
 
@@ -29,7 +30,12 @@ func previewUI(t *testing.T) *uiApp {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u := &uiApp{app: a, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+	svc, err := attachments.New(st, filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &uiApp{app: a, attachments: svc, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+	u.md.LoadImage = u.loadImage
 	for _, name := range []string{"产品发布", "个人"} {
 		if err := a.AddProject(ctx, name); err != nil {
 			t.Fatal(err)
