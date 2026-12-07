@@ -230,6 +230,25 @@ func TestPreview(t *testing.T) {
 		}
 	}
 
+	pg := previewUI(t)
+	pgt := ui.NewTester(pg.previewView, 1340, 840)
+	styleTester(pgt)
+	pgt.Frame()
+	pg.paletteState.Open = true
+	pg.paletteState.Query = "设计"
+	pgt.Frame()
+	savePreview(t, pgt, "/tmp/mallowen-palette.png")
+
+	uc := previewUI(t)
+	cp := ui.NewTester(uc.previewView, 1340, 840)
+	styleTester(cp)
+	cp.Frame()
+	if len(uc.app.Comments) > 0 {
+		uc.startCommentEdit(uc.app.Comments[0])
+	}
+	cp.Frame()
+	savePreview(t, cp, "/tmp/mallowen-comment-edit.png")
+
 	u.settingsSection = "shortcuts"
 	sh := ui.NewTester(u.settingsView, 980, 700)
 	styleTester(sh)

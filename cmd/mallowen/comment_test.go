@@ -70,14 +70,14 @@ func TestCommentPastedLinkRendersImage(t *testing.T) {
 	if err := png.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
-	if !u.insertImage(buf.Bytes(), "pasted") {
+	if !u.insertImage(u.doc, buf.Bytes(), "pasted") {
 		t.Fatal("insert failed")
 	}
 	md := u.doc.Text().Markdown()
 	// As a comment copied within the app pastes: a picture linked to its
 	// stored file, without the bitmap the editor draws.
 	u.doc = richtext.NewDocument(richtext.ParseMarkdown(md))
-	u.hydrateAttachments()
+	u.hydrateAttachments(u.doc)
 	found := false
 	txt := u.doc.Text()
 	for _, run := range txt.Runs(0, txt.Len()) {

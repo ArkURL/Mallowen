@@ -48,7 +48,7 @@ func TestInsertAndLoadImage(t *testing.T) {
 		bits:        map[string]*ui.Bitmap{},
 		doc:         richtext.NewDocument(richtext.NewText("")),
 	}
-	u.insertImage(src.Bytes(), "blue.png")
+	u.insertImage(u.doc, src.Bytes(), "blue.png")
 	if u.app.Status != "status.image_added" {
 		t.Fatalf("status = %q", u.app.Status)
 	}

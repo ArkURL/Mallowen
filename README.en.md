@@ -35,7 +35,7 @@ desktop shell. Mallowen goes the other way:
 - Sidebar with multiple projects
 - Nested todos at any depth, in a virtualized outline
 - Todo detail: title, completion, due date and time
-- Rich-text comments: bold, italic, lists, links, headings
+- Rich-text comments: bold, italic, lists, links, headings; edit or delete them in place
 - Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; linked pictures pasted back from a comment render as images
 - Comment keys: Enter for a new line, ⌘Enter to send
 - Image cleanup: unreferenced picture files are swept at launch and after a comment is deleted
@@ -44,6 +44,7 @@ desktop shell. Mallowen goes the other way:
 - A separate Settings window: language, theme, accent, density, notifications, behavior, shortcuts, data
 - Today and Inbox smart views; Upcoming shows a seven-day strip with a per-day agenda
 - Global search across todo titles, notes and comments
+- Search palette: ⌘K opens a command palette over every unfinished todo, matching titles, tags and projects; Enter opens one
 - Click anywhere on a task row to open it; right-click to complete, add a subtask, set a reminder, move it to a project or delete
 - Inbox holds uncategorized captures; “Move to project” files a task and its subtasks into a project
 - Drag projects in the sidebar to reorder them; dragging near the edges scrolls the list

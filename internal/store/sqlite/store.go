@@ -612,6 +612,22 @@ func (s *Store) AddComment(ctx context.Context, todoID, bodyMD string) (domain.C
 	return c, nil
 }
 
+// UpdateComment replaces a comment's body, keeping its creation time.
+func (s *Store) UpdateComment(ctx context.Context, id, bodyMD string) error {
+	bodyMD = strings.TrimSpace(bodyMD)
+	if bodyMD == "" {
+		return errors.New("comment is empty")
+	}
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE comment SET body_md = ?, updated_at = ? WHERE id = ?",
+		Args: []any{bodyMD, now, id},
+	}}
+	stmts = append(stmts, s.record("comment", id, "body_md", bodyMD)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) DeleteComment(ctx context.Context, id string) error {
 	now := time.Now().UnixMicro()
 	stmts := []mysqlite.Statement{{

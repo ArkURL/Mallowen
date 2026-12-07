@@ -18,6 +18,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/command"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/richtext"
@@ -90,6 +91,10 @@ type uiApp struct {
 	focusSubtask      bool
 	recordingShortcut string
 	shortcutDraft     string
+	paletteState      command.State
+	commentEditID     string
+	commentEditDoc    *richtext.Document
+	commentEditFocus  bool
 	swipe             map[string]*mobile.SwipeState
 
 	draftTitle string
@@ -249,6 +254,7 @@ func (u *uiApp) syncDrafts() {
 	u.focusNewProject = false
 	u.focusTag = false
 	u.focusSubtask = false
+	u.cancelCommentEdit()
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -301,8 +307,8 @@ func (u *uiApp) loadImage(url string) (ui.ImageSource, error) {
 	return bm, nil
 }
 
-func (u *uiApp) insertImage(data []byte, name string) bool {
-	if u.doc == nil {
+func (u *uiApp) insertImage(doc *richtext.Document, data []byte, name string) bool {
+	if doc == nil {
 		return false
 	}
 	encoded, w, h, err := attachments.Prepare(data)
@@ -325,7 +331,7 @@ func (u *uiApp) insertImage(data []byte, name string) bool {
 		height = height * 320 / width
 		width = 320
 	}
-	u.doc.InsertAttachment(&richtext.Attachment{
+	doc.InsertAttachment(&richtext.Attachment{
 		Image: bm, Name: name, URL: attachmentPrefix + a.ID, Width: width, Height: height,
 	})
 	u.app.Status = "status.image_added"
@@ -343,8 +349,8 @@ func shortcutMod() ui.Modifiers {
 // hydrateAttachments fills in the images of the editor's attachments that
 // were pasted as a link to a stored picture, as a comment copied from the
 // app carries one, so they show as pictures rather than their names.
-func (u *uiApp) hydrateAttachments() {
-	if u.doc == nil {
+func (u *uiApp) hydrateAttachments(doc *richtext.Document) {
+	if doc == nil {
 		return
 	}
 	type linked struct {
@@ -352,7 +358,7 @@ func (u *uiApp) hydrateAttachments() {
 		url   string
 	}
 	var missing []linked
-	txt := u.doc.Text()
+	txt := doc.Text()
 	for i, run := range txt.Runs(0, txt.Len()) {
 		at := run.Attributes.Attachment
 		if at == nil || at.Image != nil || !strings.HasPrefix(at.URL, attachmentPrefix) {
@@ -365,7 +371,7 @@ func (u *uiApp) hydrateAttachments() {
 		if err != nil {
 			continue
 		}
-		attrs := u.doc.Text().AttributesAt(l.start)
+		attrs := doc.Text().AttributesAt(l.start)
 		if attrs.Attachment == nil || attrs.Attachment.URL != l.url || attrs.Attachment.Image != nil {
 			continue
 		}
@@ -375,7 +381,7 @@ func (u *uiApp) hydrateAttachments() {
 		start := l.start
 		// Format keeps an attachment as it was, so the picture replaces the
 		// object character with the same rune carrying the loaded image.
-		u.doc.Edit(func(e *richtext.Edit) {
+		doc.Edit(func(e *richtext.Edit) {
 			e.ReplaceString(start, start+1, string(richtext.ObjectReplacement), attrs)
 		})
 	}
@@ -392,12 +398,13 @@ func (u *uiApp) cleanupAttachments() {
 	}
 }
 
-func (u *uiApp) pasteImage() bool {
+// pasteImage puts the clipboard's picture into doc, when it holds one.
+func (u *uiApp) pasteImage(doc *richtext.Document) bool {
 	data := mygo.Clipboard.ReadImage()
 	if len(data) == 0 {
 		return false
 	}
-	return u.insertImage(data, u.t("app.pasted_image"))
+	return u.insertImage(doc, data, u.t("app.pasted_image"))
 }
 
 func (u *uiApp) addProject() {
@@ -508,6 +515,78 @@ func (u *uiApp) submitComment(todoID string) {
 		return
 	}
 	u.doc = richtext.NewDocument(richtext.NewText(""))
+}
+
+// commentEditorOptions is the composer's and an edit's editor: pasting a
+// picture stores it and draws it, and other pastes stay the editor's.
+func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string) richtext.EditorOptions {
+	return richtext.EditorOptions{
+		Placeholder: placeholder,
+		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+			if key == ui.KeyV && (mods == shortcutMod() || mods == shortcutMod()|ui.Shift) {
+				return u.pasteImage(doc)
+			}
+			return false
+		},
+		OnCommand: func(name string) bool {
+			if name == "paste" && u.pasteImage(doc) {
+				return true
+			}
+			return false
+		},
+	}
+}
+
+// commentIcon is the small quiet button a comment's actions use.
+func (u *uiApp) commentIcon(c *ui.Context, icon func() *ui.SVG, label string) ui.Element {
+	e := ui.Column(c).Width(22).Height(22).Center().Radius(5).Label(label).Role(ui.RoleButton).Cursor(ui.CursorPointer)
+	if e.Hovered() {
+		e.Background(c.Theme().Border.Alpha(0.6))
+	}
+	e.Children(func() {
+		components.Icon(c, icon).Size(12, 12).TextColor(c.Theme().TextMuted)
+	})
+	return e
+}
+
+func (u *uiApp) startCommentEdit(cm domain.Comment) {
+	u.commentEditID = cm.ID
+	u.commentEditDoc = richtext.NewDocument(richtext.ParseMarkdown(cm.BodyMD))
+	u.commentEditFocus = true
+}
+
+func (u *uiApp) cancelCommentEdit() {
+	u.commentEditID = ""
+	u.commentEditDoc = nil
+	u.commentEditFocus = false
+}
+
+func (u *uiApp) saveCommentEdit() {
+	if u.commentEditDoc == nil {
+		return
+	}
+	body := u.commentEditDoc.Text().Markdown()
+	if strings.TrimSpace(body) == "" {
+		return
+	}
+	if err := u.app.EditComment(context.Background(), u.commentEditID, body); err != nil {
+		u.fail(err)
+		return
+	}
+	u.cancelCommentEdit()
+	u.cleanupAttachments()
+}
+
+func (u *uiApp) deleteComment(id string) {
+	ctx := context.Background()
+	if err := u.app.DeleteComment(ctx, id); err != nil {
+		u.fail(err)
+		return
+	}
+	if u.commentEditID == id {
+		u.cancelCommentEdit()
+	}
+	u.cleanupAttachments()
 }
 
 func (u *uiApp) switchLanguage() {
@@ -885,7 +964,7 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 		fn     func()
 	}{
 		{"add", func() { u.focusQuickAdd = true }},
-		{"search", func() { u.focusSearch = true }},
+		{"search", func() { u.openSearchPalette() }},
 		{"settings", func() { u.openSettings() }},
 		{"activity", func() { u.openActivity() }},
 		{"back", func() { u.goBack(ctx) }},
@@ -1250,7 +1329,53 @@ func (u *uiApp) content(c *ui.Context) {
 				u.row(c, id, true)
 			}).Grow(1)
 		}
+		u.searchPalette(c)
 	})
+}
+
+// openSearchPalette shows the search over every unfinished todo.
+func (u *uiApp) openSearchPalette() {
+	u.paletteState.Open = true
+	u.paletteState.Query = ""
+}
+
+// searchPalette is the Spotlight-like search: typing filters every
+// unfinished todo by its title, tags and project; Enter opens the chosen
+// one and Escape closes it.
+func (u *uiApp) searchPalette(c *ui.Context) {
+	u.paletteState.Label = u.t("app.search_title")
+	u.paletteState.Placeholder = u.t("app.search_palette_hint")
+	u.paletteState.EmptyText = u.t("app.search_palette_empty")
+	items := make([]command.Item, 0, len(u.app.AllTodos))
+	for _, t := range u.app.AllTodos {
+		if t.DeletedAt != 0 || t.Status != 0 {
+			continue
+		}
+		detail := ""
+		if p := u.app.Project(t.ProjectID); p != nil {
+			detail = u.projectLabel(*p)
+		}
+		if t.DueAt > 0 {
+			due := u.dueLabel(time.UnixMicro(t.DueAt))
+			if detail != "" {
+				detail = due + " · " + detail
+			} else {
+				detail = due
+			}
+		}
+		keywords := strings.ReplaceAll(t.Tags, ",", " ")
+		if detail != "" {
+			keywords += " " + detail
+		}
+		items = append(items, command.Item{ID: t.ID, Title: t.Title, Detail: detail, Keywords: keywords})
+	}
+	id, ok := command.Palette(c, &u.paletteState, items)
+	if !ok {
+		return
+	}
+	if !u.revealTodo(context.Background(), id) {
+		u.fail(errors.New("todo not found"))
+	}
 }
 
 // toggleDone completes or restores a todo. Completing shows a toast with an
@@ -2210,18 +2335,53 @@ func (u *uiApp) detail(c *ui.Context) {
 					ui.Text(c, u.t("app.no_comments")).FontSize(11).TextColor(c.Theme().TextMuted)
 				}
 				for _, cm := range u.app.Comments {
+					editing := u.commentEditID == cm.ID
 					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Background(c.Theme().Surface).Radius(8).Border(1, c.Theme().Border)
 					card.PopoverMenu(func(m *ui.Menu) {
+						if menuEntry(m, "edit", u.t("app.edit_comment"), lucide.Pencil).Chosen() {
+							u.startCommentEdit(cm)
+						}
 						if menuEntry(m, "delete", u.t("app.delete_comment"), lucide.Trash).Danger().Chosen() {
-							if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
-								u.fail(err)
-							}
-							u.cleanupAttachments()
+							u.deleteComment(cm.ID)
 						}
 					})
 					card.Children(func() {
-						ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(9.5).TextColor(c.Theme().TextMuted)
-						markdown.View(c, cm.BodyMD, &u.md)
+						head := ui.Row(c).AlignSelf(ui.Stretch).Gap(1)
+						head.Children(func() {
+							ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(9.5).TextColor(c.Theme().TextMuted)
+							ui.Spacer(c)
+							if !editing {
+								if u.commentIcon(c, lucide.Pencil, u.t("app.edit_comment")).Clicked() {
+									u.startCommentEdit(cm)
+								}
+								if u.commentIcon(c, lucide.Trash, u.t("app.delete_comment")).Clicked() {
+									u.deleteComment(cm.ID)
+								}
+							}
+						})
+						if editing {
+							u.hydrateAttachments(u.commentEditDoc)
+							ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
+								ed := richtext.Editor(c, u.commentEditDoc, u.commentEditorOptions(u.commentEditDoc, "")).MinHeight(56)
+								if u.commentEditFocus {
+									ed.AutoFocus()
+									u.commentEditFocus = false
+								}
+								ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+									ui.Text(c, u.t("app.comment_edit_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8))
+									ui.Spacer(c)
+									if u.manageButton(c, u.t("app.cancel"), false).Clicked() {
+										u.cancelCommentEdit()
+									}
+									if ui.PrimaryButton(c, u.t("app.save")).Clicked() {
+										u.saveCommentEdit()
+									}
+								})
+							}).OnShortcut(shortcutMod(), ui.KeyEnter, u.saveCommentEdit).
+								OnShortcut(0, ui.KeyEscape, u.cancelCommentEdit)
+						} else {
+							markdown.View(c, cm.BodyMD, &u.md)
+						}
 					})
 				}
 				if s := u.statusText(); s != "" {
@@ -2231,25 +2391,8 @@ func (u *uiApp) detail(c *ui.Context) {
 		})
 
 		ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-			u.hydrateAttachments()
-			richtext.Editor(c, u.doc, richtext.EditorOptions{
-				Placeholder: u.t("app.comment_hint"),
-				OnKey: func(key ui.Key, mods ui.Modifiers) bool {
-					// A picture on the clipboard becomes an attachment of
-					// its own, drawn in the editor; other pastes stay the
-					// editor's.
-					if key == ui.KeyV && (mods == shortcutMod() || mods == shortcutMod()|ui.Shift) {
-						return u.pasteImage()
-					}
-					return false
-				},
-				OnCommand: func(name string) bool {
-					if name == "paste" && u.pasteImage() {
-						return true
-					}
-					return false
-				},
-			}).MinHeight(76)
+			u.hydrateAttachments(u.doc)
+			richtext.Editor(c, u.doc, u.commentEditorOptions(u.doc, u.t("app.comment_hint"))).MinHeight(76)
 			ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 				ui.Text(c, u.t("app.comment_send_hint")).FontSize(9.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
 				ui.Spacer(c)

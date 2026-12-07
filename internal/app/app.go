@@ -384,6 +384,18 @@ func (a *App) AddComment(ctx context.Context, todoID, body string) error {
 	return a.Reload(ctx)
 }
 
+// EditComment replaces a comment's body.
+func (a *App) EditComment(ctx context.Context, id, body string) error {
+	if strings.TrimSpace(body) == "" {
+		return errors.New("comment is empty")
+	}
+	if err := a.store.UpdateComment(ctx, id, body); err != nil {
+		return err
+	}
+	a.Status = "status.comment_edited"
+	return a.Reload(ctx)
+}
+
 func (a *App) DeleteComment(ctx context.Context, id string) error {
 	if err := a.store.DeleteComment(ctx, id); err != nil {
 		return err
