@@ -36,7 +36,7 @@ desktop shell. Mallowen goes the other way:
 - Nested todos at any depth, in a virtualized outline
 - Todo detail: title, completion, due date and time
 - Rich-text comments: bold, italic, lists, links, headings; edit or delete them in place
-- Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; linked pictures pasted back from a comment render as images
+- Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; pictures show as their own block rather than as bracketed alt text, including ones pasted back from a comment
 - Comment keys: Enter for a new line, ⌘Enter to send
 - Image cleanup: unreferenced picture files are swept at launch and after a comment is deleted
 - Reminders through macOS local notifications, fired by the system even when the app is closed

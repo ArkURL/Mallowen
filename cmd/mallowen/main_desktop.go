@@ -20,6 +20,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/egoist/mygo/ui/mobile"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/oneo-me/onevra/source/components"
@@ -44,7 +45,6 @@ type uiApp struct {
 	outline          ui.OutlineState[string]
 	list             ui.ListState
 	projectList      ui.ListState
-	md               markdown.Options
 	win              *mygo.Window
 	shell            *sidebar.Shell
 	closer           io.Closer
@@ -92,6 +92,7 @@ type uiApp struct {
 	recordingShortcut string
 	shortcutDraft     string
 	spotlight         searchState
+	md                markdown.Options
 	commentEditID     string
 	commentEditDoc    *richtext.Document
 	commentEditFocus  bool
@@ -535,6 +536,68 @@ func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string)
 			return false
 		},
 	}
+}
+
+// blockImages puts each image that shares a paragraph with text on its
+// own paragraph: the Markdown view shows a paragraph of images alone as
+// pictures, and names one within text in brackets.
+func blockImages(src string) string {
+	doc := parser.Parse(src)
+	type insert struct {
+		at   int
+		text string
+	}
+	var inserts []insert
+	for i := 0; i < doc.Len(); i++ {
+		// Only a paragraph of the page itself, not one of a list item or a
+		// quotation, where a blank line would end the list or quote.
+		if b := doc.Block(i); b.Kind != parser.Paragraph || b.Parent != 0 {
+			continue
+		}
+		in := doc.Inlines(i)
+		if len(in) == 0 || imagesAlone(in) {
+			continue
+		}
+		for k := 0; k < len(in); k = in[k].Next {
+			n := in[k]
+			if n.Kind != parser.Image || n.Pending {
+				continue
+			}
+			inserts = append(inserts, insert{at: n.Start, text: "\n\n"}, insert{at: n.End, text: "\n\n"})
+		}
+	}
+	if len(inserts) == 0 {
+		return src
+	}
+	sort.Slice(inserts, func(i, j int) bool { return inserts[i].at > inserts[j].at })
+	out := src
+	for _, in := range inserts {
+		if in.at < 0 || in.at > len(out) {
+			continue
+		}
+		out = out[:in.at] + in.text + out[in.at:]
+	}
+	return out
+}
+
+// imagesAlone reports whether the inlines are images and the spaces between
+// them only.
+func imagesAlone(in []parser.Inline) bool {
+	n := 0
+	for k := 0; k < len(in); k = in[k].Next {
+		switch in[k].Kind {
+		case parser.Image:
+			n++
+		case parser.SoftBreak, parser.LineBreak:
+		case parser.Text:
+			if strings.TrimSpace(in[k].Text) != "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return n > 0
 }
 
 // commentIcon is the small quiet button a comment's actions use.
@@ -2629,7 +2692,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							}).OnShortcut(shortcutMod(), ui.KeyEnter, u.saveCommentEdit).
 								OnShortcut(0, ui.KeyEscape, u.cancelCommentEdit)
 						} else {
-							markdown.View(c, cm.BodyMD, &u.md)
+							markdown.View(c, blockImages(cm.BodyMD), &u.md)
 						}
 					})
 				}
@@ -2723,9 +2786,9 @@ func main() {
 			log.Printf("attachments cleanup: %d rows, %d files", rows, files)
 		}
 		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+		u.md.LoadImage = u.loadImage
 		u.list.MoveAnimation = &ui.Snappy
 		u.projectList.MoveAnimation = &ui.Snappy
-		u.md.LoadImage = u.loadImage
 		u.applyTheme()
 
 		shell := sidebar.NewShell(sidebar.ShellOptions{

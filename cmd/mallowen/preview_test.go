@@ -3,7 +3,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -12,6 +15,7 @@ import (
 
 	mygoi18n "github.com/egoist/mygo/i18n"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/attachments"
@@ -249,6 +253,29 @@ func TestPreview(t *testing.T) {
 	}
 	cp.Frame()
 	savePreview(t, cp, "/tmp/mallowen-comment-edit.png")
+
+	umi := previewUI(t)
+	mi := ui.NewTester(umi.previewView, 1340, 840)
+	styleTester(mi)
+	mi.Frame()
+	img := image.NewRGBA(image.Rect(0, 0, 240, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 240; x++ {
+			img.Set(x, y, color.RGBA{R: 240, G: 140, B: 60, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err == nil {
+		umi.syncDrafts()
+		if umi.insertImage(umi.doc, buf.Bytes(), "粘贴的图片") {
+			md := umi.doc.Text().Markdown()
+			umi.doc = richtext.NewDocument(richtext.ParseMarkdown("接到安排：" + md + "转发给同事处理。"))
+			umi.submitComment(umi.app.SelectedTodo)
+			mi.Frame()
+			mi.Frame()
+			savePreview(t, mi, "/tmp/mallowen-comment-mixed.png")
+		}
+	}
 
 	u.settingsSection = "shortcuts"
 	sh := ui.NewTester(u.settingsView, 980, 700)
