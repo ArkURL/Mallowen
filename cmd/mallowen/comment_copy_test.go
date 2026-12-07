@@ -47,11 +47,17 @@ func TestCommentClipboardEmbedsImages(t *testing.T) {
 	if !strings.Contains(html, "接到安排") || !strings.Contains(html, "转发给同事处理") {
 		t.Fatalf("html lost the words: %q", html)
 	}
+	if !strings.Contains(html, "</p><p><img") {
+		t.Fatalf("the picture shares a paragraph with the words: %q", html)
+	}
 	if !strings.Contains(text, "接到安排") || !strings.Contains(text, "转发给同事处理") {
 		t.Fatalf("plain text = %q", text)
 	}
 	if strings.Contains(text, "粘贴的图片") {
 		t.Fatalf("plain text kept the picture's name: %q", text)
+	}
+	if !strings.Contains(text, "接到安排：\n\n") {
+		t.Fatalf("plain text has no line break where the picture is: %q", text)
 	}
 
 	// Apps that take a picture from the clipboard rather than rich text.
