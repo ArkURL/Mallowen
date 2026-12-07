@@ -35,7 +35,7 @@ desktop shell. Mallowen goes the other way:
 - Sidebar with multiple projects
 - Nested todos at any depth, in a virtualized outline
 - Todo detail: title, completion, due date and time
-- Rich-text comments: bold, italic, lists, links, headings; edit or delete them in place
+- Rich-text comments: bold, italic, lists, links, headings; edit or delete them in place, or copy one with its words and pictures to the clipboard
 - Images in comments: paste directly from the clipboard, auto-scaled and content-addressed; pictures show as their own block rather than as bracketed alt text, including ones pasted back from a comment
 - Comment keys: Enter for a new line, ⌘Enter to send
 - Image cleanup: unreferenced picture files are swept at launch and after a comment is deleted

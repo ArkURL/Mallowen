@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -598,6 +600,48 @@ func imagesAlone(in []parser.Inline) bool {
 		}
 	}
 	return n > 0
+}
+
+// commentClipboard returns a comment as rich HTML, its pictures embedded as
+// data URLs so the clipboard carries them, and as plain text.
+func (u *uiApp) commentClipboard(cm domain.Comment) (string, string) {
+	doc := richtext.NewDocument(richtext.ParseMarkdown(cm.BodyMD))
+	txt := doc.Text()
+	html := txt.HTML()
+	if u.attachments != nil {
+		ctx := context.Background()
+		for _, run := range txt.Runs(0, txt.Len()) {
+			at := run.Attributes.Attachment
+			if at == nil {
+				continue
+			}
+			id, ok := strings.CutPrefix(at.URL, attachmentPrefix)
+			if !ok {
+				continue
+			}
+			_, data, err := u.attachments.Get(ctx, id)
+			if err != nil {
+				continue
+			}
+			dataURL := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data)
+			html = strings.ReplaceAll(html, "src=\""+at.URL+"\"", "src=\""+dataURL+"\"")
+		}
+	}
+	return html, txt.PlainText()
+}
+
+// copyComment puts a comment's words and pictures on the clipboard.
+func (u *uiApp) copyComment(c *ui.Context, cm domain.Comment) {
+	html, text := u.commentClipboard(cm)
+	err := mygo.Clipboard.Write(transfer.New(transfer.NewItem(
+		transfer.Bytes(transfer.HTML, []byte(html)),
+		transfer.Bytes(transfer.Text, []byte(text)),
+	)))
+	if err != nil {
+		u.fail(err)
+		return
+	}
+	c.Toast(u.t("status.comment_copied"))
 }
 
 // commentIcon is the small quiet button a comment's actions use.
@@ -2404,7 +2448,9 @@ func (u *uiApp) detail(c *ui.Context) {
 			return
 		}
 
-		ui.Scroll(c).Grow(1).Children(func() {
+		// The 12 DIPs on the right keep the content clear of the scroll
+		// bar, which paints over the last of the column.
+		ui.Scroll(c).Grow(1).Padding(0, 12, 0, 0).Children(func() {
 			ui.Column(c).Gap(12).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 					title := ui.TextInputBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1)
@@ -2650,6 +2696,9 @@ func (u *uiApp) detail(c *ui.Context) {
 					editing := u.commentEditID == cm.ID
 					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Background(c.Theme().Surface).Radius(8).Border(1, c.Theme().Border)
 					card.PopoverMenu(func(m *ui.Menu) {
+						if menuEntry(m, "copy", u.t("app.copy_comment"), lucide.Copy).Chosen() {
+							u.copyComment(c, cm)
+						}
 						if menuEntry(m, "edit", u.t("app.edit_comment"), lucide.Pencil).Chosen() {
 							u.startCommentEdit(cm)
 						}
@@ -2663,6 +2712,9 @@ func (u *uiApp) detail(c *ui.Context) {
 							ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(9.5).TextColor(c.Theme().TextMuted)
 							ui.Spacer(c)
 							if !editing {
+								if u.commentIcon(c, lucide.Copy, u.t("app.copy_comment")).Clicked() {
+									u.copyComment(c, cm)
+								}
 								if u.commentIcon(c, lucide.Pencil, u.t("app.edit_comment")).Clicked() {
 									u.startCommentEdit(cm)
 								}
