@@ -54,6 +54,7 @@ desktop shell. Mallowen goes the other way:
 - Rebind shortcuts in Settings; menus show the new keys
 - Pick existing tags from a menu instead of typing them each time
 - Swipe a row left to reveal Delete; rows without subtasks no longer show an expander
+- Project rows span the same width as the quick add field, with the expander drawn inside the row
 - Inline inputs (project, tag, subtask) focus themselves; Enter saves, Esc cancels
 - Completing and restoring play a system sound and animate the row, toggleable in settings
 - Completing a task can be undone from a snackbar; ⌘[ and ⌘] move back and forward between opened tasks

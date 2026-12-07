@@ -550,6 +550,43 @@ func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string)
 	}
 }
 
+// outlineArrow draws the open and close arrow at the start of an outline
+// row, or the room for it, so rows of a level line up.
+func (u *uiApp) outlineArrow(c *ui.Context, id string) {
+	slot := ui.Column(c).Width(16).Height(16).Center().Radius(4)
+	if u.app.Children(id) == nil {
+		return
+	}
+	slot.Cursor(ui.CursorPointer).Label(u.t("app.expand")).Role(ui.RoleButton)
+	if slot.Hovered() {
+		slot.Background(c.Theme().Border.Alpha(0.6))
+	}
+	open := u.outline.Open.Has(id)
+	icon := lucide.ChevronRight
+	if open {
+		icon = lucide.ChevronDown
+	}
+	slot.Children(func() {
+		components.Icon(c, icon).Size(11, 11).TextColor(c.Theme().TextMuted)
+	})
+	slot.OnClick(func() {
+		if u.outline.Open.Has(id) {
+			u.outline.Open.Remove(id)
+			return
+		}
+		u.outline.Open.Add(id)
+	})
+}
+
+// todoDepth counts the parents of a todo, for an outline row's indent.
+func (u *uiApp) todoDepth(id string) int {
+	depth := 0
+	for t := u.locateTodo(id); t != nil && t.ParentID != "" && depth < 32; depth++ {
+		t = u.locateTodo(t.ParentID)
+	}
+	return depth
+}
+
 // blockImages puts each image that shares a paragraph with text on its
 // own paragraph: the Markdown view shows a paragraph of images alone as
 // pictures, and names one within text in brackets.
@@ -1440,6 +1477,9 @@ func (u *uiApp) content(c *ui.Context) {
 				u.row(c, u.app.Todos[i].ID, false)
 			}).Grow(1)
 		} else {
+			// The rows draw their own indent and arrow, so a row's
+			// background reaches the column's edges like the quick add.
+			u.outline.Prefix = func(ui.OutlineRow) {}
 			ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
 				u.row(c, id, true)
 			}).Grow(1)
@@ -2243,6 +2283,14 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	completing := id == u.completingID
 	visualDone := done || completing
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
+	outlineRow := !u.app.View.Flat() && !u.boardMode
+	depth := 0
+	if outlineRow {
+		depth = u.todoDepth(id)
+		if depth > 0 {
+			row.Padding(7, 8, 7, float32(8+depth*16))
+		}
+	}
 	if fill {
 		row.Grow(1).FillWidth()
 	}
@@ -2303,6 +2351,9 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		}
 	})
 	row.Children(func() {
+		if outlineRow {
+			u.outlineArrow(c, id)
+		}
 		boxLabel := u.tf("app.complete_label", t.Title)
 		if visualDone {
 			boxLabel = u.tf("app.uncomplete_label", t.Title)
