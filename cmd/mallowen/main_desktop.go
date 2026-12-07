@@ -553,10 +553,10 @@ func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string)
 // outlineArrow draws the open and close arrow at the start of an outline
 // row, or the room for it, so rows of a level line up.
 func (u *uiApp) outlineArrow(c *ui.Context, id string) {
-	slot := ui.Column(c).Width(16).Height(16).Center().Radius(4)
 	if u.app.Children(id) == nil {
 		return
 	}
+	slot := ui.Column(c).Width(16).Height(16).Center().Radius(4)
 	slot.Cursor(ui.CursorPointer).Label(u.t("app.expand")).Role(ui.RoleButton)
 	if slot.Hovered() {
 		slot.Background(c.Theme().Border.Alpha(0.6))
@@ -2288,7 +2288,10 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	if outlineRow {
 		depth = u.todoDepth(id)
 		if depth > 0 {
-			row.Padding(7, 8, 7, float32(8+depth*16))
+			// Each level clears its parent's arrow and gap, so that a child
+			// starts right of the parent's checkbox even when it has no
+			// arrow of its own.
+			row.Padding(7, 8, 7, float32(8+depth*(16+16+9)))
 		}
 	}
 	if fill {
