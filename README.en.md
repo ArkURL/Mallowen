@@ -62,9 +62,9 @@ desktop shell. Mallowen goes the other way:
 - Tags: up to four per task, added or removed in the detail panel; projects and Inbox can group tasks into tag columns
 - Rows glide as they are added or removed, and the progress bar animates
 - Shortcuts: ⌘N quick add, ⌘K search, ⌘, settings, ⌘B sidebar, ⌘L activity, ⌘Enter complete, ⌘R reminder, ⌘⌫ delete, ⌘[ / ⌘] back and forward
-- JSON and Markdown export, plus local SQLite backups
+- JSON (with pictures) and Markdown export, JSON import, and full backup and restore of the database and pictures
 - Default project, density, date and time formats
-- Light and dark appearance with warm paper surfaces and a jade accent
+- Light and dark modes with five carefully tuned color themes
 - SQLite persistence with an append-only operation log
 
 ### Platforms

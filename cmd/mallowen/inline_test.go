@@ -145,13 +145,54 @@ func TestShortcutRebinding(t *testing.T) {
 	if u.recordingShortcut != "add" {
 		t.Fatalf("recording = %q", u.recordingShortcut)
 	}
-	st.Key(ui.Cmd, ui.KeyJ)
+	st.Key(0, ui.KeyJ)
+	st.Frame()
+	if u.recordingShortcut == "" {
+		t.Fatal("a key without a modifier stopped the recorder")
+	}
+	if u.shortcutPending != "" {
+		t.Fatalf("plain key was recorded: %q", u.shortcutPending)
+	}
+	st.KeyRepeat(ui.Cmd, ui.KeyJ)
+	st.Frame()
+	st.KeyUp(ui.KeyJ)
+	if u.recordingShortcut != "add" {
+		t.Fatal("the recorder ended before the user confirmed it")
+	}
+	if u.shortcutPending != "cmd+j" {
+		t.Fatalf("pending = %q", u.shortcutPending)
+	}
+	if got := u.app.Settings.Shortcuts["add"]; got != "cmd+n" {
+		t.Fatalf("binding changed before confirmation: %q", got)
+	}
+	if err := st.Click("完成"); err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
 	st.Frame()
 	if got := u.app.Settings.Shortcuts["add"]; got != "cmd+j" {
 		t.Fatalf("binding = %q", got)
 	}
-	if u.recordingShortcut != "" {
-		t.Fatal("recorder stayed open")
+	if u.recordingShortcut != "" || u.shortcutPending != "" {
+		t.Fatalf("recorder = %q pending = %q", u.recordingShortcut, u.shortcutPending)
+	}
+
+	if err := st.Click("快速添加任务"); err != nil {
+		t.Fatalf("start recording again: %v", err)
+	}
+	st.Frame()
+	st.KeyRepeat(ui.Cmd, ui.KeyK)
+	st.Frame()
+	st.KeyUp(ui.KeyK)
+	if u.shortcutPending != "cmd+k" {
+		t.Fatalf("pending before Escape = %q", u.shortcutPending)
+	}
+	st.Key(0, ui.KeyEscape)
+	st.Frame()
+	if u.recordingShortcut != "" || u.shortcutPending != "" {
+		t.Fatalf("Escape left recorder = %q pending = %q", u.recordingShortcut, u.shortcutPending)
+	}
+	if got := u.app.Settings.Shortcuts["add"]; got != "cmd+j" {
+		t.Fatalf("Escape changed the binding to %q", got)
 	}
 
 	if err := st.Click("恢复默认"); err != nil {

@@ -105,7 +105,7 @@ func clipboardPreview(data []byte) []byte {
 // commentPictures returns a comment's pictures as small JPEGs, for apps
 // that take a picture from the clipboard rather than rich text.
 func (u *uiApp) commentPictures(cm domain.Comment) [][]byte {
-	doc := richtext.NewDocument(richtext.ParseMarkdown(cm.BodyMD))
+	doc := richtext.NewDocument(richtext.ParseMarkdown(separateLinkedImages(cm.BodyMD)))
 	txt := doc.Text()
 	var out [][]byte
 	for _, at := range commentAttachments(txt) {

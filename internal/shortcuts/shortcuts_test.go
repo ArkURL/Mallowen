@@ -20,6 +20,9 @@ func TestParseAndLabel(t *testing.T) {
 	if got := Label("cmd+enter"); got != "⌘↩" {
 		t.Fatalf("enter label = %q", got)
 	}
+	if got := Caps("cmd+shift+n"); len(got) != 3 || got[0] != "⇧" || got[1] != "⌘" || got[2] != "N" {
+		t.Fatalf("caps = %v", got)
+	}
 	if got := From(ui.Cmd|ui.Alt, ui.KeyK); got != "alt+cmd+k" {
 		t.Fatalf("from = %q", got)
 	}

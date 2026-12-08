@@ -10,16 +10,23 @@ import (
 	"github.com/arkurl/Mallowen/internal/domain"
 )
 
-// ExportVersion is the schema version of the JSON export.
-const ExportVersion = 1
+// ExportVersion is the schema version of the JSON export. Version 2 adds
+// the picture bytes a comment's mallowen:// links refer to.
+const ExportVersion = 2
+
+type exportAttachment struct {
+	domain.Attachment
+	Data []byte `json:"data"`
+}
 
 type exportFile struct {
-	Version    int               `json:"version"`
-	ExportedAt int64             `json:"exported_at"`
-	Projects   []domain.Project  `json:"projects"`
-	Todos      []domain.Todo     `json:"todos"`
-	Comments   []domain.Comment  `json:"comments"`
-	Reminders  []domain.Reminder `json:"reminders"`
+	Version     int                `json:"version"`
+	ExportedAt  int64              `json:"exported_at"`
+	Projects    []domain.Project   `json:"projects"`
+	Todos       []domain.Todo      `json:"todos"`
+	Comments    []domain.Comment   `json:"comments"`
+	Reminders   []domain.Reminder  `json:"reminders"`
+	Attachments []exportAttachment `json:"attachments"`
 }
 
 // ExportJSON returns every live project, todo, comment and reminder.
@@ -40,13 +47,29 @@ func (a *App) ExportJSON(ctx context.Context) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	list, err := a.store.ListAttachments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	attachments := make([]exportAttachment, 0, len(list))
+	for _, meta := range list {
+		if a.attachments == nil {
+			return nil, fmt.Errorf("attachment %s has no blob store", meta.ID)
+		}
+		_, data, err := a.attachments.Get(ctx, meta.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read attachment %s: %w", meta.ID, err)
+		}
+		attachments = append(attachments, exportAttachment{Attachment: meta, Data: data})
+	}
 	file := exportFile{
-		Version:    ExportVersion,
-		ExportedAt: time.Now().UnixMicro(),
-		Projects:   projects,
-		Todos:      todos,
-		Comments:   comments,
-		Reminders:  reminders,
+		Version:     ExportVersion,
+		ExportedAt:  time.Now().UnixMicro(),
+		Projects:    projects,
+		Todos:       todos,
+		Comments:    comments,
+		Reminders:   reminders,
+		Attachments: attachments,
 	}
 	return json.MarshalIndent(file, "", "  ")
 }

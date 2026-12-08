@@ -54,9 +54,23 @@ func (a *App) DeleteProject(ctx context.Context, id string) error {
 			}
 		}
 	}
-	if a.Settings.DefaultProject == id {
-		s := a.Settings
+	s := a.Settings
+	settingsChanged := false
+	if s.DefaultProject == id {
 		s.DefaultProject = ""
+		settingsChanged = true
+	}
+	if _, ok := s.ProjectColors[id]; ok {
+		colors := make(map[string]string, len(s.ProjectColors))
+		for key, value := range s.ProjectColors {
+			if key != id {
+				colors[key] = value
+			}
+		}
+		s.ProjectColors = colors
+		settingsChanged = true
+	}
+	if settingsChanged {
 		if err := a.store.SetMeta(ctx, "settings", s.JSON()); err != nil {
 			return err
 		}
@@ -71,6 +85,40 @@ func (a *App) DeleteProject(ctx context.Context, id string) error {
 	}
 	a.Status = "status.project_deleted"
 	return a.Reload(ctx)
+}
+
+// ProjectColor returns the color chosen for a project as "#rrggbb" or
+// "#rrggbbaa", or "" when it uses the automatic color.
+func (a *App) ProjectColor(id string) string {
+	return a.Settings.ProjectColors[id]
+}
+
+// SetProjectColor stores the color chosen for a project. An empty color
+// returns it to the automatic one.
+func (a *App) SetProjectColor(ctx context.Context, id, color string) error {
+	if a.Project(id) == nil {
+		return errors.New("unknown project")
+	}
+	color = strings.ToLower(strings.TrimSpace(color))
+	if color != "" && !isHexColor(color) {
+		return errors.New("color is not #rrggbb or #rrggbbaa")
+	}
+	s := a.Settings
+	colors := make(map[string]string, len(s.ProjectColors)+1)
+	for key, value := range s.ProjectColors {
+		colors[key] = value
+	}
+	if color == "" {
+		delete(colors, id)
+	} else {
+		colors[id] = color
+	}
+	s.ProjectColors = colors
+	if err := a.store.SetMeta(ctx, "settings", s.JSON()); err != nil {
+		return err
+	}
+	a.Settings = s
+	return nil
 }
 
 // ReorderProjects moves the rows of the visible project list before row to,

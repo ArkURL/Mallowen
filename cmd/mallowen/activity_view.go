@@ -155,16 +155,20 @@ func (u *uiApp) activityView(c *ui.Context) {
 			u.activityWin.Close()
 		}
 	})
-	ui.Column(c).Fill().Background(c.Theme().Background).Padding(22, 24, 18).Gap(10).Children(func() {
-		ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
-			ui.Text(c, u.t("app.activity")).FontSize(21).Bold()
+	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(22, 24, 18).Gap(12).Children(func() {
+		head := ui.Row(c).AlignSelf(ui.Stretch).Gap(10)
+		head.Children(func() {
+			mark := ui.Column(c).Width(30).Height(30).Center().Radius(9).Background(c.Theme().Accent.Alpha(0.12))
+			mark.Children(func() { components.Icon(c, lucide.FileClock).Size(15, 15).TextColor(c.Theme().Accent) })
+			ui.Text(c, u.t("app.activity")).FontSize(22).Bold()
 			ui.Spacer(c)
 			if u.iconButton(c, lucide.RefreshCw, u.t("app.refresh")).Clicked() {
 				u.loadActivity()
 			}
 		})
 
-		ui.Row(c).AlignSelf(ui.Stretch).Gap(8).Children(func() {
+		toolbar := ui.Row(c).AlignSelf(ui.Stretch).Padding(8).Gap(8).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(10)
+		toolbar.Children(func() {
 			idx := 0
 			if u.activityToday {
 				idx = 1
@@ -196,32 +200,65 @@ func (u *uiApp) activityView(c *ui.Context) {
 
 		items := u.filteredActivity()
 		if len(items) == 0 {
-			ui.Column(c).Grow(1).Center().Gap(7).Children(func() {
-				components.Icon(c, lucide.FileClock).Size(28, 28).TextColor(c.Theme().TextMuted.Alpha(0.6))
-				empty := u.t("app.activity_empty")
-				if u.activityToday || u.activityProject != "" {
-					empty = u.t("app.activity_empty_filter")
-				}
-				ui.Text(c, empty).FontSize(12).TextColor(c.Theme().TextMuted)
+			card := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12)
+			card.Children(func() {
+				ui.Column(c).Grow(1).Center().Gap(8).Children(func() {
+					bubble := ui.Column(c).Width(38).Height(38).Center().Radius(19).Background(c.Theme().SurfaceHover)
+					bubble.Children(func() { components.Icon(c, lucide.FileClock).Size(18, 18).TextColor(c.Theme().TextMuted.Alpha(0.7)) })
+					empty := u.t("app.activity_empty")
+					if u.activityToday || u.activityProject != "" {
+						empty = u.t("app.activity_empty_filter")
+					}
+					ui.Text(c, empty).FontSize(12).TextColor(c.Theme().TextMuted)
+				})
 			})
 			return
 		}
-		ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
-			ui.Column(c).Children(func() {
-				for _, item := range items {
-					u.activityRow(c, item)
-				}
+		card := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Padding(4, 4)
+		card.Children(func() {
+			ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
+				ui.Column(c).Padding(2).Children(func() {
+					lastDay := ""
+					for _, item := range items {
+						at := time.UnixMicro(item.At).Local()
+						day := at.Format("2006-01-02")
+						if day != lastDay {
+							if lastDay != "" {
+								ui.Divider(c)
+							}
+							ui.Text(c, u.activityDay(at)).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted).Padding(12, 8, 4, 8)
+							lastDay = day
+						}
+						u.activityRow(c, item)
+					}
+				})
 			})
 		})
 	})
 }
 
+func (u *uiApp) activityDay(t time.Time) string {
+	now := time.Now()
+	switch {
+	case sameDay(t, now):
+		return u.t("app.today")
+	case sameDay(t, now.AddDate(0, 0, -1)):
+		return u.t("app.yesterday")
+	default:
+		return u.dateOnly(t)
+	}
+}
+
 func (u *uiApp) activityRow(c *ui.Context, item app.Activity) {
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(9, 0).Gap(10)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(8, 8).Gap(10).Radius(8)
+	if row.Hovered() {
+		row.Background(c.Theme().SurfaceHover)
+	}
+	color := u.activityColor(c, item.Kind)
 	row.Children(func() {
-		bubble := ui.Column(c).Width(26).Height(26).Center().Radius(13).Background(c.Theme().Surface).Border(1, c.Theme().Border)
+		bubble := ui.Column(c).Width(26).Height(26).Center().Radius(13).Background(color.Alpha(0.10)).Border(1, color.Alpha(0.18))
 		bubble.Children(func() {
-			components.Icon(c, u.activityIcon(item.Kind)).Size(13, 13).TextColor(c.Theme().TextMuted)
+			components.Icon(c, u.activityIcon(item.Kind)).Size(13, 13).TextColor(color)
 		})
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			ui.Text(c, u.activityText(item.Kind)).FontSize(12)
@@ -241,5 +278,23 @@ func (u *uiApp) activityRow(c *ui.Context, item app.Activity) {
 		})
 		ui.Text(c, u.activityTime(item.At)).FontSize(9.5).TextColor(c.Theme().TextMuted)
 	})
-	ui.Divider(c)
+}
+
+func (u *uiApp) activityColor(c *ui.Context, kind string) ui.Color {
+	switch kind {
+	case app.ActivityDelete, app.ActivityProjectDelete, app.ActivityCommentDelete:
+		return c.Theme().Danger
+	case app.ActivityDue, app.ActivityReminder, app.ActivityReminderClear:
+		if c.Theme().Dark {
+			return ui.Hex("#d3a45b")
+		}
+		return ui.Hex("#b07923")
+	case app.ActivityComment, app.ActivityAttachment:
+		if c.Theme().Dark {
+			return ui.Hex("#79a8d6")
+		}
+		return ui.Hex("#4d6f9c")
+	default:
+		return c.Theme().Accent
+	}
 }

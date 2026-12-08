@@ -38,6 +38,7 @@ func previewUI(t *testing.T) *uiApp {
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.SetAttachments(svc)
 	u := &uiApp{app: a, attachments: svc, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
 	u.md.LoadImage = u.loadImage
 	for _, name := range []string{"产品发布", "个人"} {
@@ -269,7 +270,7 @@ func TestPreview(t *testing.T) {
 		umi.syncDrafts()
 		if umi.insertImage(umi.doc, buf.Bytes(), "粘贴的图片") {
 			md := umi.doc.Text().Markdown()
-			umi.doc = richtext.NewDocument(richtext.ParseMarkdown("接到安排：" + md + "转发给同事处理。"))
+			umi.doc = richtext.NewDocument(richtext.ParseMarkdown("接到安排：https://example.com" + md + "转发给同事处理。"))
 			umi.submitComment(umi.app.SelectedTodo)
 			mi.Frame()
 			mi.Frame()

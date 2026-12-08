@@ -10,6 +10,7 @@ import (
 // Settings are the app's preferences, stored locally in the meta table.
 type Settings struct {
 	Theme             string            `json:"theme"`           // system, light, dark
+	Palette           string            `json:"palette"`         // mallow, mist, sage, rose, graphite
 	Accent            string            `json:"accent"`          // jade, indigo, amber, rose
 	Density           string            `json:"density"`         // comfortable, compact
 	StartView         string            `json:"start_view"`      // today, inbox, last
@@ -29,11 +30,14 @@ type Settings struct {
 	DefaultPriority   int               `json:"default_priority"`
 	Shortcuts         map[string]string `json:"shortcuts"`
 	TagOrder          []string          `json:"tag_order"`
+	TagColors         map[string]string `json:"tag_colors"`     // tag name to #rrggbb or #rrggbbaa
+	ProjectColors     map[string]string `json:"project_colors"` // project id to #rrggbb or #rrggbbaa
 }
 
 func Default() Settings {
 	return Settings{
 		Theme:             "system",
+		Palette:           "mallow",
 		Accent:            "jade",
 		Density:           "comfortable",
 		StartView:         "today",
@@ -50,6 +54,8 @@ func Default() Settings {
 		CompleteBehavior:  "archive",
 		DefaultPriority:   0,
 		Shortcuts:         shortcuts.Defaults(),
+		TagColors:         map[string]string{},
+		ProjectColors:     map[string]string{},
 	}
 }
 
@@ -60,6 +66,15 @@ func Load(raw string) Settings {
 		return s
 	}
 	_ = json.Unmarshal([]byte(raw), &s)
+	if s.Palette == "" {
+		s.Palette = "mallow"
+	}
+	if s.TagColors == nil {
+		s.TagColors = map[string]string{}
+	}
+	if s.ProjectColors == nil {
+		s.ProjectColors = map[string]string{}
+	}
 	defaults := shortcuts.Defaults()
 	if s.Shortcuts == nil {
 		s.Shortcuts = defaults

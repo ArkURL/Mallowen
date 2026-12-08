@@ -57,6 +57,41 @@ func (s *Service) Get(ctx context.Context, id string) (domain.Attachment, []byte
 	return a, data, nil
 }
 
+// PutBlob writes a picture into the blob store under its content hash, as
+// an import or a restored backup does. Its metadata row is written with the
+// rest of the snapshot.
+func (s *Service) PutBlob(sha string, data []byte) error {
+	if sha == "" {
+		return os.ErrInvalid
+	}
+	return s.write(sha, data)
+}
+
+// CopyTo copies the blob files into dir, keeping their two-letter folders.
+func (s *Service) CopyTo(dir string) error {
+	return filepath.WalkDir(s.dir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || strings.HasSuffix(d.Name(), ".tmp") {
+			return nil
+		}
+		rel, err := filepath.Rel(s.dir, path)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(dst, data, 0o644)
+	})
+}
+
 func (s *Service) write(sha string, data []byte) error {
 	path := s.path(sha)
 	if _, err := os.Stat(path); err == nil {

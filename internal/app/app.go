@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/arkurl/Mallowen/internal/attachments"
 	"github.com/arkurl/Mallowen/internal/domain"
 	"github.com/arkurl/Mallowen/internal/i18n"
 	"github.com/arkurl/Mallowen/internal/reminders"
@@ -17,6 +18,7 @@ import (
 type App struct {
 	store       *sqlite.Store
 	reminderSvc *reminders.Service
+	attachments *attachments.Service
 
 	Projects  []domain.Project
 	Todos     []domain.Todo
@@ -35,6 +37,10 @@ type App struct {
 	SelectedTodo    string
 	Status          string
 }
+
+// SetAttachments gives the app the blob store its JSON export and backup
+// include. The window creates it after the app, as paste needs it later.
+func (a *App) SetAttachments(s *attachments.Service) { a.attachments = s }
 
 func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Service) (*App, error) {
 	lang, _ := store.GetMeta(ctx, "language")

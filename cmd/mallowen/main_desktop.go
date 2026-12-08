@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +52,8 @@ type uiApp struct {
 	shell            *sidebar.Shell
 	closer           io.Closer
 	settingsWin      *mygo.Window
+	settingsLoading  bool
+	settingsWarm     bool
 	activityWin      *mygo.Window
 	activity         []app.Activity
 	activityToday    bool
@@ -58,6 +62,7 @@ type uiApp struct {
 	manageTab        int
 	manageEditing    string
 	manageDraft      string
+	manageEditDraft  string
 	manageConfirm    string
 	manageInputFocus bool
 	completedRange   int
@@ -70,20 +75,22 @@ type uiApp struct {
 	focusSearch   bool
 	focusQuickAdd bool
 
-	newProject      string
-	newProjectOpen  bool
-	newTodo         string
-	newChild        string
-	upcomingDay     int
-	tagOpen         bool
-	tagDraft        string
-	groupByTag      bool
-	boardMode       bool
-	subtaskOpen     bool
-	confirmDelete   bool
-	settingsSection string
-	navBack         []string
-	navForward      []string
+	newProject         string
+	newProjectOpen     bool
+	newTodo            string
+	newChild           string
+	upcomingDay        int
+	tagOpen            bool
+	tagDraft           string
+	tagColorDrafts     map[string]*ui.Color
+	projectColorDrafts map[string]*ui.Color
+	groupByTag         bool
+	boardMode          bool
+	subtaskOpen        bool
+	confirmDelete      bool
+	settingsSection    string
+	navBack            []string
+	navForward         []string
 
 	completingID      string
 	completingAt      time.Time
@@ -92,13 +99,17 @@ type uiApp struct {
 	focusTag          bool
 	focusSubtask      bool
 	recordingShortcut string
-	shortcutDraft     string
+	shortcutPending   string
 	spotlight         searchState
 	md                markdown.Options
 	clipPreviews      map[string][]byte
 	commentEditID     string
 	commentEditDoc    *richtext.Document
 	commentEditFocus  bool
+	commentsScroll    ui.ScrollState
+	commentFollow     bool
+	commentFollowAt   time.Time
+	commentFollowMaxY float32
 	swipe             map[string]*mobile.SwipeState
 
 	draftTitle string
@@ -114,15 +125,13 @@ type uiApp struct {
 
 // panelColor is the quiet fill behind the sidebar and the detail panel.
 func (u *uiApp) panelColor(c *ui.Context) ui.Color {
-	if c.Theme().Dark {
-		return ui.Hex("#1a1b17")
-	}
-	return ui.Hex("#f0eee8")
+	dark := u.app.Settings.Dark(c.Theme().Dark)
+	return apptheme.ColorsFor(u.app.Settings.Palette, dark).Panel
 }
 
 func (u *uiApp) palette(c *ui.Context) *ui.Theme {
 	dark := u.app.Settings.Dark(c.Theme().Dark)
-	return apptheme.For(dark, u.app.Settings.Accent, u.app.Settings.Density)
+	return apptheme.For(u.app.Settings.Palette, dark, u.app.Settings.Accent, u.app.Settings.Density)
 }
 
 func (u *uiApp) applyTheme() {
@@ -259,6 +268,9 @@ func (u *uiApp) syncDrafts() {
 	u.focusTag = false
 	u.focusSubtask = false
 	u.cancelCommentEdit()
+	u.commentFollow = false
+	u.commentsScroll.X = 0
+	u.commentsScroll.Y = 0
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.app.Todo(sel); t != nil {
 		u.draftTitle = t.Title
@@ -527,6 +539,10 @@ func (u *uiApp) submitComment(todoID string) {
 		u.fail(err)
 		return
 	}
+	u.commentFollow = true
+	u.commentFollowAt = time.Now().Add(time.Second)
+	u.commentFollowMaxY = -1
+	u.commentsScroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 }
 
@@ -592,6 +608,10 @@ func (u *uiApp) todoDepth(id string) int {
 // pictures, and names one within text in brackets.
 func blockImages(src string) string {
 	doc := parser.Parse(src)
+	if fixed, changed := breakLinkImages(src, doc); changed {
+		src = fixed
+		doc = parser.Parse(src)
+	}
 	type insert struct {
 		at   int
 		text string
@@ -627,6 +647,42 @@ func blockImages(src string) string {
 		out = out[:in.at] + in.text + out[in.at:]
 	}
 	return out
+}
+
+// separateLinkedImages keeps a picture that follows a link without a space
+// from becoming part of it, leaving the rest of the text as written.
+func separateLinkedImages(src string) string {
+	if fixed, changed := breakLinkImages(src, parser.Parse(src)); changed {
+		return fixed
+	}
+	return src
+}
+
+// breakLinkImages keeps a picture that follows a link without a space from
+// becoming part of the link, as an extended autolink would take it: it puts
+// a space between them, so the picture parses on its own.
+func breakLinkImages(src string, doc *parser.Document) (string, bool) {
+	var at []int
+	for i := 0; i < doc.Len(); i++ {
+		in := doc.Inlines(i)
+		for k := 0; k < len(in); k = in[k].Next {
+			n := in[k]
+			if n.Kind != parser.Link || !n.Auto || n.Start < 0 || n.End > len(src) || n.Start >= n.End {
+				continue
+			}
+			if j := strings.Index(src[n.Start:n.End], "!["); j >= 0 {
+				at = append(at, n.Start+j)
+			}
+		}
+	}
+	if len(at) == 0 {
+		return src, false
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(at)))
+	for _, pos := range at {
+		src = src[:pos] + " " + src[pos:]
+	}
+	return src, true
 }
 
 // imagesAlone reports whether the inlines are images and the spaces between
@@ -683,8 +739,9 @@ func (u *uiApp) commentIcon(c *ui.Context, icon func() *ui.SVG, label string) ui
 }
 
 func (u *uiApp) startCommentEdit(cm domain.Comment) {
+	u.commentFollow = false
 	u.commentEditID = cm.ID
-	u.commentEditDoc = richtext.NewDocument(richtext.ParseMarkdown(cm.BodyMD))
+	u.commentEditDoc = richtext.NewDocument(richtext.ParseMarkdown(separateLinkedImages(cm.BodyMD)))
 	u.commentEditFocus = true
 }
 
@@ -713,6 +770,7 @@ func (u *uiApp) saveCommentEdit() {
 // deleteComment removes a comment and offers to take it back; its pictures
 // are swept only once the undo could no longer restore it.
 func (u *uiApp) deleteComment(c *ui.Context, cm domain.Comment) {
+	u.commentFollow = false
 	ctx := context.Background()
 	if err := u.app.DeleteComment(ctx, cm.ID); err != nil {
 		u.fail(err)
@@ -790,7 +848,12 @@ func (u *uiApp) navItem(c *ui.Context, view app.ViewMode, icon func() *ui.SVG, l
 	})
 }
 
-func projectDot(c *ui.Context, id string) ui.Element {
+// projectColor is the color the user chose for a project, or the automatic
+// one it has.
+func (u *uiApp) projectColor(c *ui.Context, id string) ui.Color {
+	if color, ok := parseHexColor(u.app.ProjectColor(id)); ok {
+		return color
+	}
 	colors := []ui.Color{
 		c.Theme().Accent,
 		ui.Hex("#b07923"),
@@ -802,7 +865,12 @@ func projectDot(c *ui.Context, id string) ui.Element {
 	for _, r := range id {
 		sum = (sum*31 + int(r)) % 100000
 	}
-	return ui.Column(c).Width(7).Height(7).Radius(4).Background(colors[sum%len(colors)])
+	return colors[sum%len(colors)]
+}
+
+// projectDot is the small color dot beside a project.
+func (u *uiApp) projectDot(c *ui.Context, id string) ui.Element {
+	return ui.Column(c).Width(7).Height(7).Radius(4).Background(u.projectColor(c, id))
 }
 
 func (u *uiApp) chip(c *ui.Context, icon func() *ui.SVG, text string, accent bool) ui.Element {
@@ -1022,7 +1090,7 @@ func (u *uiApp) left(c *ui.Context) {
 			}
 			item.Children(func() {
 				if u.app.Settings.ShowProjectColors {
-					projectDot(c, p.ID)
+					u.projectDot(c, p.ID)
 				}
 				if active {
 					ui.Text(c, p.Name).FontSize(12).Bold()
@@ -2021,7 +2089,26 @@ func (u *uiApp) toggleDone(c *ui.Context, id string) {
 	u.startComplete(c, id, t.Title)
 }
 
-func tagColor(c *ui.Context, name string) ui.Color {
+// tagColor is the tag's chosen color, or the automatic one it has when
+// the user has not chosen a color.
+func (u *uiApp) tagColor(c *ui.Context, name string) ui.Color {
+	if color, ok := parseHexColor(u.app.TagColor(name)); ok {
+		return color
+	}
+	return automaticTagColor(c, name)
+}
+
+func parseHexColor(s string) (ui.Color, bool) {
+	if (len(s) != 7 && len(s) != 9) || s[0] != '#' {
+		return ui.Color{}, false
+	}
+	if _, err := strconv.ParseUint(s[1:], 16, 32); err != nil {
+		return ui.Color{}, false
+	}
+	return ui.Hex(s), true
+}
+
+func automaticTagColor(c *ui.Context, name string) ui.Color {
 	palette := []ui.Color{ui.Hex("#3d6d9e"), ui.Hex("#a34f68"), ui.Hex("#b07923"), ui.Hex("#2f6f5e")}
 	if c.Theme().Dark {
 		palette = []ui.Color{ui.Hex("#79a8d6"), ui.Hex("#d98ba2"), ui.Hex("#d3a45b"), ui.Hex("#74b7a1")}
@@ -2068,7 +2155,7 @@ func (u *uiApp) toggleTag(todoID, tag string) {
 }
 
 func (u *uiApp) tagChip(c *ui.Context, name string, remove func()) ui.Element {
-	color := tagColor(c, name)
+	color := u.tagColor(c, name)
 	chip := ui.Row(c).Height(20).Padding(0, 5).Gap(3).Radius(5).Background(color.Alpha(0.13))
 	chip.Children(func() {
 		ui.Text(c, name).FontSize(9.5).TextColor(color)
@@ -2119,13 +2206,35 @@ type tagGroup struct {
 	ids []string
 }
 
+// groupTag is the first tag of a todo, or of the nearest ancestor that
+// has one, so a parent's tag carries its untagged children into its group.
+func (u *uiApp) groupTag(id string, byID map[string]domain.Todo, cache map[string]string, depth int) string {
+	if tag, ok := cache[id]; ok {
+		return tag
+	}
+	t, ok := byID[id]
+	if !ok || depth > 32 {
+		return ""
+	}
+	tag := ""
+	if tags := domain.SplitTags(t.Tags); len(tags) > 0 {
+		tag = tags[0]
+	} else if t.ParentID != "" {
+		tag = u.groupTag(t.ParentID, byID, cache, depth+1)
+	}
+	cache[id] = tag
+	return tag
+}
+
 func (u *uiApp) tagGroups() []tagGroup {
+	byID := make(map[string]domain.Todo, len(u.app.AllTodos))
+	for _, t := range u.app.AllTodos {
+		byID[t.ID] = t
+	}
+	cache := make(map[string]string, len(u.app.Todos))
 	byTag := make(map[string][]string)
 	for _, t := range u.app.Todos {
-		tag := ""
-		if tags := domain.SplitTags(t.Tags); len(tags) > 0 {
-			tag = tags[0]
-		}
+		tag := u.groupTag(t.ID, byID, cache, 0)
 		byTag[tag] = append(byTag[tag], t.ID)
 	}
 	out := make([]tagGroup, 0, len(byTag))
@@ -2150,7 +2259,7 @@ func (u *uiApp) board(c *ui.Context) {
 				color := c.Theme().TextMuted
 				label := u.t("app.ungrouped")
 				if group.tag != "" {
-					color = tagColor(c, group.tag)
+					color = u.tagColor(c, group.tag)
 					label = group.tag
 				}
 				col := ui.Column(c).Width(250).FillHeight().Padding(10).Radius(10).Background(c.Theme().Surface).Border(1, c.Theme().Border).Gap(6)
@@ -2464,6 +2573,15 @@ func (u *uiApp) detail(c *ui.Context) {
 	ctx := context.Background()
 	top := sidebar.HeaderHeight(c) + 12
 	t := u.app.Todo(u.app.SelectedTodo)
+	if u.commentFollow {
+		if time.Now().After(u.commentFollowAt) {
+			u.commentFollow = false
+		} else if u.commentsScroll.MaxY != u.commentFollowMaxY {
+			u.commentFollowMaxY = u.commentsScroll.MaxY
+			u.commentFollowAt = time.Now().Add(time.Second)
+			u.commentsScroll.ScrollTo(0, math.MaxFloat32, ui.Smooth)
+		}
+	}
 
 	ui.Column(c).Fill().Background(u.panelColor(c)).Padding(top, 18, 18, 14).Gap(12).Children(func() {
 		ui.Row(c).Gap(2).AlignSelf(ui.Stretch).Children(func() {
@@ -2512,7 +2630,7 @@ func (u *uiApp) detail(c *ui.Context) {
 
 		// The 12 DIPs on the right keep the content clear of the scroll
 		// bar, which paints over the last of the column.
-		ui.Scroll(c).Grow(1).Padding(0, 12, 0, 0).Children(func() {
+		ui.Scroll(c).Grow(1).TrackScroll(&u.commentsScroll).Padding(0, 12, 0, 0).Children(func() {
 			ui.Column(c).Gap(12).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 					title := ui.TextInputBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1)
@@ -2894,6 +3012,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		a.SetAttachments(atts)
 		if rows, files, cerr := atts.Cleanup(ctx); cerr != nil {
 			log.Println("attachments cleanup:", cerr)
 		} else if rows+files > 0 {

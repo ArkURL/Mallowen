@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/arkurl/Mallowen/internal/domain"
 )
@@ -61,6 +63,53 @@ func (a *App) Tags() []string {
 		return rest[i] < rest[j]
 	})
 	return append(out, rest...)
+}
+
+// TagColor returns the color chosen for a tag as "#rrggbb" or
+// "#rrggbbaa", or "" when the tag uses its automatic color.
+func (a *App) TagColor(name string) string {
+	tag := normalizeTag(name)
+	if tag == "" {
+		return ""
+	}
+	return a.Settings.TagColors[tag]
+}
+
+// SetTagColor stores the color chosen for a tag. An empty color returns it
+// to the automatic one.
+func (a *App) SetTagColor(ctx context.Context, name, color string) error {
+	tag := normalizeTag(name)
+	if tag == "" {
+		return errors.New("tag name is empty")
+	}
+	color = strings.ToLower(strings.TrimSpace(color))
+	if color != "" && !isHexColor(color) {
+		return errors.New("color is not #rrggbb or #rrggbbaa")
+	}
+	s := a.Settings
+	colors := make(map[string]string, len(s.TagColors)+1)
+	for key, value := range s.TagColors {
+		colors[key] = value
+	}
+	if color == "" {
+		delete(colors, tag)
+	} else {
+		colors[tag] = color
+	}
+	s.TagColors = colors
+	if err := a.store.SetMeta(ctx, "settings", s.JSON()); err != nil {
+		return err
+	}
+	a.Settings = s
+	return nil
+}
+
+func isHexColor(s string) bool {
+	if (len(s) != 7 && len(s) != 9) || s[0] != '#' {
+		return false
+	}
+	_, err := strconv.ParseUint(s[1:], 16, 32)
+	return err == nil
 }
 
 // TagCount returns how many tasks carry a tag.
@@ -127,6 +176,17 @@ func (a *App) RenameTag(ctx context.Context, old, new string) error {
 	}
 	s := a.Settings
 	s.TagOrder = order
+	if color, ok := s.TagColors[old]; ok {
+		colors := make(map[string]string, len(s.TagColors))
+		for key, value := range s.TagColors {
+			colors[key] = value
+		}
+		delete(colors, old)
+		if _, exists := colors[new]; !exists {
+			colors[new] = color
+		}
+		s.TagColors = colors
+	}
 	a.Settings = s
 	a.Status = "status.tag_renamed"
 	return a.UpdateSettings(ctx, s)
@@ -149,6 +209,15 @@ func (a *App) DeleteTag(ctx context.Context, name string) error {
 	}
 	s := a.Settings
 	s.TagOrder = order
+	if _, ok := s.TagColors[tag]; ok {
+		colors := make(map[string]string, len(s.TagColors))
+		for key, value := range s.TagColors {
+			if key != tag {
+				colors[key] = value
+			}
+		}
+		s.TagColors = colors
+	}
 	a.Settings = s
 	a.Status = "status.tag_deleted"
 	return a.UpdateSettings(ctx, s)

@@ -22,6 +22,7 @@ func (u *uiApp) openSettings() {
 		u.settingsWin.Show()
 		return
 	}
+	u.settingsLoading = !u.settingsWarm
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:     u.t("settings.title"),
 		Width:     980,
@@ -31,10 +32,22 @@ func (u *uiApp) openSettings() {
 		Content:   ui.View(u.settingsView),
 	})
 	u.settingsWin = w
+	if u.settingsLoading {
+		time.AfterFunc(120*time.Millisecond, func() {
+			w.Update(func() {
+				if u.settingsWin != w {
+					return
+				}
+				u.settingsLoading = false
+				u.settingsWarm = true
+			})
+		})
+	}
 	w.OnClosed(func() {
 		u.settingsWin = nil
+		u.settingsLoading = false
 		u.recordingShortcut = ""
-		u.shortcutDraft = ""
+		u.shortcutPending = ""
 	})
 }
 
@@ -59,6 +72,15 @@ func indexOf(options []string, value string) int {
 	return 0
 }
 
+func (u *uiApp) settingsLoadingView(c *ui.Context) {
+	ui.Column(c).Fill().Background(u.panelColor(c)).Center().Gap(10).Children(func() {
+		mark := ui.Column(c).Width(38).Height(38).Center().Radius(10).Background(c.Theme().Accent)
+		mark.Children(func() { ui.Text(c, "M").FontSize(17).Bold().TextColor(c.Theme().AccentText) })
+		components.Spinner(c, components.SpinnerRing).Size(24, 24).Label(u.t("settings.loading"))
+		ui.Text(c, u.t("settings.loading")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+	})
+}
+
 func (u *uiApp) settingsView(c *ui.Context) {
 	c.SetTheme(u.palette(c))
 	// Escape closes, unless a shortcut is being recorded, whose Escape
@@ -68,9 +90,21 @@ func (u *uiApp) settingsView(c *ui.Context) {
 			u.settingsWin.Close()
 		}
 	})
-	ui.Row(c).Fill().Children(func() {
-		ui.Column(c).Width(200).AlignSelf(ui.Stretch).Padding(18, 12, 12, 12).Gap(3).Background(c.Theme().SurfaceHover).Children(func() {
-			ui.Text(c, u.t("settings.title")).FontSize(13).Bold().Padding(0, 8, 14, 8)
+	if u.settingsLoading {
+		u.settingsLoadingView(c)
+		return
+	}
+	ui.Row(c).Fill().Background(u.panelColor(c)).Children(func() {
+		ui.Column(c).Width(210).AlignSelf(ui.Stretch).Padding(18, 14, 14, 14).Gap(3).Background(c.Theme().SurfaceHover).Children(func() {
+			brand := ui.Row(c).AlignSelf(ui.Stretch).Gap(9).Padding(0, 8, 16, 10)
+			brand.Children(func() {
+				mark := ui.Column(c).Width(26).Height(26).Center().Radius(8).Background(c.Theme().Accent.Alpha(0.12))
+				mark.Children(func() { components.Icon(c, lucide.Settings).Size(13, 13).TextColor(c.Theme().Accent) })
+				ui.Column(c).Gap(1).Children(func() {
+					ui.Text(c, "Mallowen").FontSize(12).Bold()
+					ui.Text(c, u.t("settings.title")).FontSize(9.5).TextColor(c.Theme().TextMuted)
+				})
+			})
 			u.settingsNav(c, "general", lucide.Settings, u.t("settings.general"))
 			u.settingsNav(c, "appearance", lucide.Palette, u.t("settings.appearance"))
 			u.settingsNav(c, "notifications", lucide.Bell, u.t("settings.notifications"))
@@ -80,7 +114,10 @@ func (u *uiApp) settingsView(c *ui.Context) {
 			u.settingsNav(c, "about", lucide.Info, u.t("settings.about"))
 			ui.Spacer(c)
 			ui.Divider(c)
-			ui.Text(c, "Mallowen 0.1.0").FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(0, 8)
+			ui.Row(c).Gap(6).Padding(0, 8).Children(func() {
+				ui.Column(c).Width(5).Height(5).Radius(3).Background(c.Theme().TextMuted.Alpha(0.5))
+				ui.Text(c, "Mallowen 0.1.0").FontSize(9.5).TextColor(c.Theme().TextMuted)
+			})
 		})
 		ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
 			ui.Column(c).Padding(26, 34, 36, 34).Gap(18).Children(func() {
@@ -107,9 +144,11 @@ func (u *uiApp) settingsView(c *ui.Context) {
 
 func (u *uiApp) settingsNav(c *ui.Context, section string, icon func() *ui.SVG, label string) {
 	active := u.settingsSection == section
-	row := ui.Row(c).AlignSelf(ui.Stretch).Height(31).Padding(0, 9).Gap(9).Radius(7)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Height(32).Padding(0, 9).Gap(9).Radius(7)
 	if active {
 		row.Background(c.Theme().Surface)
+	} else if row.Hovered() {
+		row.Background(c.Theme().Surface.Alpha(0.62))
 	}
 	row.Children(func() {
 		ic := components.Icon(c, icon).Size(15, 15)
@@ -128,16 +167,22 @@ func (u *uiApp) settingsNav(c *ui.Context, section string, icon func() *ui.SVG, 
 }
 
 func (u *uiApp) settingsHeader(c *ui.Context, title string) {
-	ui.Text(c, title).FontSize(22).Bold()
+	ui.Column(c).AlignSelf(ui.Stretch).Gap(7).Children(func() {
+		ui.Text(c, title).FontSize(24).Bold()
+		ui.Column(c).Width(28).Height(2).Radius(1).Background(c.Theme().Accent.Alpha(0.55))
+	})
 }
 
 func (u *uiApp) settingsGroup(c *ui.Context, title string, body func()) {
-	ui.Text(c, title).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted).Padding(8, 0, 2, 0)
-	ui.Column(c).AlignSelf(ui.Stretch).Children(body)
+	ui.Column(c).AlignSelf(ui.Stretch).Gap(6).Children(func() {
+		ui.Text(c, title).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
+		card := ui.Column(c).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(10).Padding(0, 4)
+		card.Children(body)
+	})
 }
 
 func (u *uiApp) settingsRow(c *ui.Context, label, desc string, control func()) {
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 0).Gap(24)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(24)
 	row.Children(func() {
 		ui.Column(c).Grow(1).Gap(3).Children(func() {
 			ui.Text(c, label).FontSize(12.5)
@@ -244,12 +289,25 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 
 func (u *uiApp) settingsAppearance(c *ui.Context) {
 	s := u.app.Settings
+	dark := s.Dark(c.Theme().Dark)
+	palette := s.Palette
+	if palette == "" {
+		palette = apptheme.DefaultPalette
+	}
 	u.settingsHeader(c, u.t("settings.appearance"))
+	u.settingsGroup(c, u.t("settings.palette_group"), func() {
+		cards := ui.Row(c).Wrap().Gap(10).Padding(8)
+		cards.Children(func() {
+			for _, name := range apptheme.PaletteNames() {
+				u.paletteCard(c, name, palette, dark)
+			}
+		})
+	})
 	u.settingsGroup(c, u.t("settings.theme_group"), func() {
 		themeOptions := []string{"system", "light", "dark"}
 		themeLabels := []string{u.t("settings.system"), u.t("settings.light"), u.t("settings.dark")}
 		themeIdx := indexOf(themeOptions, s.Theme)
-		u.settingsRow(c, u.t("settings.theme"), "", func() {
+		u.settingsRow(c, u.t("settings.appearance_mode"), "", func() {
 			u.segmented(c, themeLabels, &themeIdx, func() {
 				u.app.Settings.Theme = themeOptions[themeIdx]
 				u.saveSettings()
@@ -259,7 +317,7 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 		u.settingsRow(c, u.t("settings.accent"), "", func() {
 			ui.Row(c).Gap(8).Children(func() {
 				for _, name := range accents {
-					color := apptheme.Accent(name, c.Theme().Dark)
+					color := apptheme.Accent(palette, name, dark)
 					ring := ui.Column(c).Width(26).Height(26).Center().Radius(13).Label(name).Cursor(ui.CursorPointer)
 					if s.Accent == name {
 						ring.Border(2, c.Theme().Text)
@@ -290,6 +348,41 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
+	})
+}
+
+func (u *uiApp) paletteCard(c *ui.Context, name, selected string, dark bool) {
+	p := apptheme.ColorsFor(name, dark)
+	accent := apptheme.Accent(name, u.app.Settings.Accent, dark)
+	chosen := name == selected
+	card := ui.Column(c).Width(128).Gap(7).Padding(8).Radius(9).Background(c.Theme().Background).Border(1, c.Theme().Border).Cursor(ui.CursorPointer)
+	if chosen {
+		card.Border(2, c.Theme().Accent)
+	} else if card.Hovered() {
+		card.Background(c.Theme().SurfaceHover)
+	}
+	card.Children(func() {
+		preview := ui.Row(c).AlignSelf(ui.Stretch).Height(42).Padding(5).Gap(4).Radius(6).Background(p.Background)
+		preview.Children(func() {
+			ui.Column(c).Width(13).Height(32).Radius(3).Background(p.SurfaceHover)
+			body := ui.Column(c).Grow(1).Height(32).Padding(4).Gap(3).Radius(4).Background(p.Surface)
+			body.Children(func() {
+				ui.Column(c).Width(24).Height(3).Radius(2).Background(p.Text.Alpha(0.58))
+				ui.Column(c).Width(17).Height(2).Radius(1).Background(p.TextMuted.Alpha(0.55))
+				ui.Column(c).Width(18).Height(3).Radius(2).Background(accent)
+			})
+		})
+		label := ui.Row(c).AlignSelf(ui.Stretch).Gap(4)
+		label.Children(func() {
+			ui.Text(c, u.t("settings.palette_"+name)).FontSize(10).Grow(1)
+			if chosen {
+				components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().Accent)
+			}
+		})
+	})
+	card.OnClick(func() {
+		u.app.Settings.Palette = name
+		u.saveSettings()
 	})
 }
 
@@ -365,49 +458,144 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 }
 
 func (u *uiApp) shortcutRow(c *ui.Context, action, label string) {
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 0).Gap(12)
 	if u.recordingShortcut == action {
-		row.Background(c.Theme().Accent.Alpha(0.06))
-		row.Children(func() {
-			ui.Text(c, label).FontSize(11.5).Grow(1)
-			in := ui.TextInput(c, &u.shortcutDraft).Height(26).Width(170).Placeholder(u.t("settings.press_keys"))
-			in.AutoFocus()
-			in.OnTextKey(func(k ui.TextKey) bool {
-				return u.captureShortcut(k, action)
-			})
-		})
-	} else {
-		row.Cursor(ui.CursorPointer).Label(label)
-		row.Children(func() {
-			ui.Text(c, label).FontSize(11.5).TextColor(c.Theme().TextMuted).Grow(1)
-			if text := shortcuts.Label(u.app.Settings.Shortcuts[action]); text != "" {
-				k := ui.Text(c, text).FontSize(9.5).TextColor(c.Theme().TextMuted)
-				k.Padding(0, 6).Height(20).Radius(4).Background(c.Theme().Surface)
-				k.Border(1, c.Theme().Border)
-			} else {
-				ui.Text(c, u.t("settings.unbound")).FontSize(10).TextColor(c.Theme().TextMuted)
-			}
-		})
-		row.OnClick(func() {
-			u.recordingShortcut = action
-			u.shortcutDraft = ""
-		})
+		if !u.pollShortcut(c) {
+			u.shortcutRecorder(c, action, label)
+			ui.Divider(c)
+			return
+		}
 	}
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 8).Gap(12).Radius(8)
+	row.Cursor(ui.CursorPointer).Label(label)
+	if row.Hovered() {
+		row.Background(c.Theme().SurfaceHover)
+	}
+	row.Children(func() {
+		ui.Text(c, label).FontSize(12).TextColor(c.Theme().TextMuted).Grow(1)
+		caps := shortcuts.Caps(u.app.Settings.Shortcuts[action])
+		if len(caps) == 0 {
+			ui.Text(c, u.t("settings.unbound")).FontSize(10).TextColor(c.Theme().TextMuted)
+		} else {
+			ui.Row(c).Gap(3).Children(func() {
+				for _, cap := range caps {
+					u.shortcutKeycap(c, cap)
+				}
+			})
+		}
+		if row.Hovered() {
+			components.Icon(c, lucide.Pencil).Size(11, 11).TextColor(c.Theme().TextMuted)
+		}
+	})
+	row.OnClick(func() { u.startShortcutRecording(action) })
 	ui.Divider(c)
 }
 
-func (u *uiApp) captureShortcut(k ui.TextKey, action string) bool {
-	if k.Key == ui.KeyEscape {
-		u.recordingShortcut = ""
-		u.shortcutDraft = ""
+func (u *uiApp) startShortcutRecording(action string) {
+	u.recordingShortcut = action
+	u.shortcutPending = ""
+}
+
+func (u *uiApp) cancelShortcutRecording() {
+	u.recordingShortcut = ""
+	u.shortcutPending = ""
+}
+
+func (u *uiApp) shortcutRecorder(c *ui.Context, action, label string) {
+	caps := shortcuts.Caps(u.shortcutPending)
+	if len(caps) == 0 {
+		caps = shortcutHeldCaps(c.Modifiers(), c.KeysDown())
+	}
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 8).Gap(12).Radius(8).
+		Background(c.Theme().Accent.Alpha(0.07)).Border(1, c.Theme().Accent.Alpha(0.20))
+	row.Children(func() {
+		ui.Text(c, label).FontSize(12).Bold().Grow(1)
+		if len(caps) > 0 {
+			ui.Row(c).Gap(3).Children(func() {
+				for _, cap := range caps {
+					u.shortcutKeycap(c, cap)
+				}
+			})
+		} else {
+			box := ui.Row(c).Height(22).Padding(0, 8).Center().Radius(5).Border(1, c.Theme().Border)
+			box.Children(func() {
+				ui.Text(c, u.t("settings.press_keys")).FontSize(9.5).TextColor(c.Theme().TextMuted)
+			})
+		}
+		ui.Row(c).Gap(6).Children(func() {
+			if ui.Button(c, u.t("app.cancel")).Height(24).Clicked() {
+				u.cancelShortcutRecording()
+			}
+			if ui.Button(c, u.t("app.done")).Height(24).Disabled(u.shortcutPending == "").Clicked() {
+				u.applyShortcutBinding(action, u.shortcutPending)
+			}
+		})
+	})
+}
+
+func (u *uiApp) shortcutKeycap(c *ui.Context, label string) ui.Element {
+	key := ui.Row(c).Height(20).Padding(0, 6).Center().Radius(5).
+		Background(c.Theme().Background).Border(1, c.Theme().Border)
+	key.Children(func() {
+		ui.Text(c, label).FontSize(10).TextColor(c.Theme().TextMuted)
+	})
+	return key
+}
+
+func shortcutHeldCaps(mods ui.Modifiers, keys []ui.Key) []string {
+	var out []string
+	if mods&ui.Ctrl != 0 {
+		out = append(out, "⌃")
+	}
+	if mods&ui.Alt != 0 {
+		out = append(out, "⌥")
+	}
+	if mods&ui.Shift != 0 {
+		out = append(out, "⇧")
+	}
+	if mods&ui.Cmd != 0 {
+		out = append(out, "⌘")
+	}
+	for i := len(keys) - 1; i >= 0; i-- {
+		if keys[i] == ui.KeyEscape {
+			continue
+		}
+		if binding := shortcuts.From(mods, keys[i]); binding != "" {
+			if caps := shortcuts.Caps(binding); len(caps) > 0 {
+				out = append(out, caps[len(caps)-1])
+				break
+			}
+		}
+	}
+	return out
+}
+
+// pollShortcut records the keys held while recording, kept as a pending
+// binding until the user confirms it. It reports whether recording ended.
+func (u *uiApp) pollShortcut(c *ui.Context) bool {
+	if c.KeyDown(ui.KeyEscape) {
+		u.cancelShortcutRecording()
 		return true
 	}
-	if k.Mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
-		return true
+	mods := c.Modifiers()
+	keys := c.KeysDown()
+	for i := len(keys) - 1; i >= 0; i-- {
+		if keys[i] == ui.KeyEscape {
+			u.cancelShortcutRecording()
+			return true
+		}
+		if mods&(ui.Cmd|ui.Ctrl|ui.Alt) == 0 {
+			continue
+		}
+		if binding := shortcuts.From(mods, keys[i]); binding != "" {
+			u.shortcutPending = binding
+		}
 	}
-	binding := shortcuts.From(k.Mods, k.Key)
+	return false
+}
+
+func (u *uiApp) applyShortcutBinding(action, binding string) {
 	if binding == "" {
-		return true
+		return
 	}
 	s := u.app.Settings
 	old := s.Shortcuts[action]
@@ -418,15 +606,14 @@ func (u *uiApp) captureShortcut(k ui.TextKey, action string) bool {
 	}
 	s.Shortcuts[action] = binding
 	u.app.Settings = s
-	u.recordingShortcut = ""
-	u.shortcutDraft = ""
+	u.cancelShortcutRecording()
 	u.saveSettings()
-	return true
 }
 
 func (u *uiApp) settingsShortcuts(c *ui.Context) {
 	u.settingsHeader(c, u.t("settings.shortcuts"))
-	ui.Column(c).AlignSelf(ui.Stretch).Children(func() {
+	card := ui.Column(c).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(10).Padding(0, 4)
+	card.Children(func() {
 		actions := []struct{ action, label string }{
 			{"add", u.t("settings.shortcut_add")},
 			{"search", u.t("settings.shortcut_search")},
@@ -443,14 +630,13 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 			u.shortcutRow(c, a.action, a.label)
 		}
 	})
-	ui.Text(c, u.t("settings.shortcuts_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
 	ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 		ui.Spacer(c)
 		if ui.Button(c, u.t("settings.shortcut_reset")).Clicked() {
 			s := u.app.Settings
 			s.Shortcuts = shortcuts.Defaults()
 			u.app.Settings = s
-			u.recordingShortcut = ""
+			u.cancelShortcutRecording()
 			u.saveSettings()
 		}
 	})
@@ -470,7 +656,7 @@ func (u *uiApp) settingsData(c *ui.Context) {
 				mygo.Shell.OpenPath(filepath.Join(dir, "blobs"))
 			}
 		})
-		u.settingsRow(c, u.t("settings.export"), "", func() {
+		u.settingsRow(c, u.t("settings.export"), u.t("settings.export_desc"), func() {
 			ui.Row(c).Gap(6).Children(func() {
 				if ui.Button(c, "JSON").Clicked() {
 					u.exportData("json")
@@ -480,10 +666,20 @@ func (u *uiApp) settingsData(c *ui.Context) {
 				}
 			})
 		})
-		u.settingsRow(c, u.t("settings.backup"), "", func() {
-			if ui.Button(c, u.t("settings.backup_now")).Clicked() {
-				u.backupData()
+		u.settingsRow(c, u.t("settings.import"), u.t("settings.import_desc"), func() {
+			if ui.Button(c, u.t("settings.import_json")).Clicked() {
+				u.importData()
 			}
+		})
+		u.settingsRow(c, u.t("settings.backup"), u.t("settings.backup_desc"), func() {
+			ui.Row(c).Gap(6).Children(func() {
+				if ui.Button(c, u.t("settings.backup_now")).Clicked() {
+					u.backupData()
+				}
+				if ui.Button(c, u.t("settings.restore_backup")).Clicked() {
+					u.restoreData()
+				}
+			})
 		})
 	})
 	if s := u.statusText(); s != "" {
@@ -552,20 +748,139 @@ func (u *uiApp) exportData(format string) {
 		return
 	}
 	u.app.Status = "status.exported"
+	if u.settingsWin != nil {
+		u.settingsWin.Invalidate()
+	}
 }
 
-func (u *uiApp) backupData() {
-	name := "mallowen-backup-" + time.Now().Format("20060102-1504") + ".db"
-	path := u.saveDialog(u.t("settings.backup"), name, []mygo.FileFilter{{
-		Name:       "SQLite",
-		Extensions: []string{"db"},
+func (u *uiApp) openDialog(title string, filters []mygo.FileFilter) string {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent:  u.settingsWin,
+		Title:   title,
+		Filters: filters,
+	})
+	if err != nil {
+		u.fail(err)
+		return ""
+	}
+	if len(paths) == 0 {
+		return ""
+	}
+	return paths[0]
+}
+
+func (u *uiApp) confirmReplace(title, body, action string) bool {
+	result, err := mygo.Dialog.Message(mygo.MessageOptions{
+		Parent:             u.settingsWin,
+		Type:               mygo.MessageWarning,
+		Title:              title,
+		Message:            body,
+		Buttons:            []string{u.t("app.cancel"), action},
+		DefaultButton:      0,
+		CancelButton:       0,
+		DestructiveButtons: []int{1},
+	})
+	if err != nil {
+		u.fail(err)
+		return false
+	}
+	return result.Button == 1
+}
+
+func (u *uiApp) importData() {
+	path := u.openDialog(u.t("settings.import"), []mygo.FileFilter{{
+		Name:       "JSON",
+		Extensions: []string{"json"},
 	}})
 	if path == "" {
 		return
 	}
-	if err := u.app.Backup(context.Background(), path); err != nil {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		u.fail(err)
+		return
+	}
+	if !u.confirmReplace(u.t("settings.import_confirm_title"), u.t("settings.import_confirm_body"), u.t("settings.import_action")) {
+		return
+	}
+	ctx := context.Background()
+	snapshot, err := u.app.ExportJSON(ctx)
+	if err != nil {
+		u.fail(err)
+		return
+	}
+	backup := path + ".before-import-" + time.Now().Format("20060102-1504") + ".json"
+	if err := os.WriteFile(backup, snapshot, 0o644); err != nil {
+		u.fail(err)
+		return
+	}
+	if err := u.app.ImportJSON(ctx, raw); err != nil {
+		u.fail(err)
+		return
+	}
+	u.afterDataChange()
+}
+
+func (u *uiApp) restoreData() {
+	path := u.openDialog(u.t("settings.restore"), []mygo.FileFilter{{
+		Name:       "Mallowen backup",
+		Extensions: []string{"zip", "db"},
+	}})
+	if path == "" {
+		return
+	}
+	if !u.confirmReplace(u.t("settings.restore_confirm_title"), u.t("settings.restore_confirm_body"), u.t("settings.restore_action")) {
+		return
+	}
+	backup := path + ".before-restore-" + time.Now().Format("20060102-1504") + ".zip"
+	if err := u.app.BackupArchive(context.Background(), backup); err != nil {
+		u.fail(err)
+		return
+	}
+	if err := u.app.RestoreArchive(context.Background(), path); err != nil {
+		u.fail(err)
+		return
+	}
+	u.afterDataChange()
+}
+
+func (u *uiApp) afterDataChange() {
+	u.draftFor = ""
+	u.docFor = ""
+	u.search = ""
+	u.app.SearchQuery = ""
+	u.commentFollow = false
+	u.cancelCommentEdit()
+	u.bitsMu.Lock()
+	u.bits = map[string]*ui.Bitmap{}
+	u.bitsMu.Unlock()
+	u.clipPreviews = nil
+	u.tagColorDrafts = nil
+	u.projectColorDrafts = nil
+	u.loadActivity()
+	if u.win != nil {
+		u.win.Invalidate()
+	}
+	if u.settingsWin != nil {
+		u.settingsWin.Invalidate()
+	}
+}
+
+func (u *uiApp) backupData() {
+	name := "mallowen-backup-" + time.Now().Format("20060102-1504") + ".zip"
+	path := u.saveDialog(u.t("settings.backup"), name, []mygo.FileFilter{{
+		Name:       "Mallowen backup",
+		Extensions: []string{"zip"},
+	}})
+	if path == "" {
+		return
+	}
+	if err := u.app.BackupArchive(context.Background(), path); err != nil {
 		u.fail(err)
 		return
 	}
 	u.app.Status = "status.backup_created"
+	if u.settingsWin != nil {
+		u.settingsWin.Invalidate()
+	}
 }

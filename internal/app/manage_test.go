@@ -82,6 +82,38 @@ func TestProjectManagement(t *testing.T) {
 	}
 }
 
+func TestProjectColors(t *testing.T) {
+	ctx := context.Background()
+	a := newTestApp(t)
+	if err := a.AddProject(ctx, "Alpha"); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	for _, p := range a.Projects {
+		if p.Name == "Alpha" {
+			id = p.ID
+		}
+	}
+	if id == "" {
+		t.Fatal("project missing")
+	}
+	if err := a.SetProjectColor(ctx, id, "#4D6F9C"); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.ProjectColor(id); got != "#4d6f9c" {
+		t.Fatalf("color = %q", got)
+	}
+	if err := a.SetProjectColor(ctx, id, "blue"); err == nil {
+		t.Fatal("an invalid color was accepted")
+	}
+	if err := a.DeleteProject(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.ProjectColor(id); got != "" {
+		t.Fatalf("deleted project color = %q", got)
+	}
+}
+
 func TestTagManagement(t *testing.T) {
 	ctx := context.Background()
 	a := newTestApp(t)

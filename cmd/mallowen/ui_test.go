@@ -67,6 +67,112 @@ func TestUpcomingAndActivityRender(t *testing.T) {
 		t.Fatalf("activity texts: %q", at.Texts())
 	}
 }
+func TestSettingsLoadingView(t *testing.T) {
+	u := previewUI(t)
+	u.settingsLoading = true
+	tt := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(tt)
+	if !tt.HasText(u.t("settings.loading")) {
+		t.Fatalf("loading texts: %q", tt.Texts())
+	}
+	u.settingsLoading = false
+	tt.Frame()
+	if tt.HasText(u.t("settings.loading")) {
+		t.Fatal("loading view stayed after the settings were ready")
+	}
+}
+
+func TestSettingsDataActions(t *testing.T) {
+	u := previewUI(t)
+	u.settingsSection = "data"
+	tt := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(tt)
+	tt.Frame()
+	for _, key := range []string{"settings.import_json", "settings.backup_now", "settings.restore_backup"} {
+		if !tt.HasText(u.t(key)) {
+			t.Fatalf("settings data missing %q: %q", key, tt.Texts())
+		}
+	}
+}
+
+func TestAppearanceThemeSelection(t *testing.T) {
+	u := previewUI(t)
+	u.settingsSection = "appearance"
+	u.app.Settings.Theme = "light"
+	u.app.Settings.Palette = "mallow"
+	tt := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(tt)
+	tt.Frame()
+	for _, name := range []string{"mallow", "mist", "sage", "rose", "graphite"} {
+		if !tt.HasText(u.t("settings.palette_" + name)) {
+			t.Fatalf("theme %s is missing: %q", name, tt.Texts())
+		}
+	}
+	if err := tt.Click(u.t("settings.palette_mist")); err != nil {
+		t.Fatalf("click mist: %v", err)
+	}
+	tt.Frame()
+	if got := u.app.Settings.Palette; got != "mist" {
+		t.Fatalf("palette = %q", got)
+	}
+}
+
+func TestTagBoardInheritsParentTag(t *testing.T) {
+	u := newTestUI(t)
+	ctx := context.Background()
+	parent, err := u.app.AddTodo(ctx, "Parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := u.app.AddTodo(ctx, "Child", parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grand, err := u.app.AddTodo(ctx, "Grand", child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := u.app.AddTodo(ctx, "Other", parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.app.SetTags(ctx, parent, []string{"设计"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.app.SetTags(ctx, other, []string{"后端"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := u.app.OpenView(ctx, app.ViewInbox); err != nil {
+		t.Fatal(err)
+	}
+
+	groups := u.tagGroups()
+	found := make(map[string][]string, len(groups))
+	for _, group := range groups {
+		found[group.tag] = group.ids
+	}
+	for _, id := range []string{parent, child, grand} {
+		if !containsID(found["设计"], id) {
+			t.Fatalf("设计 group = %v, missing %s", found["设计"], id)
+		}
+	}
+	if !containsID(found["后端"], other) {
+		t.Fatalf("后端 group = %v, missing %s", found["后端"], other)
+	}
+	if len(found[""]) != 0 {
+		t.Fatalf("unexpected ungrouped todos: %v", found[""])
+	}
+}
+
+func containsID(ids []string, id string) bool {
+	for _, candidate := range ids {
+		if candidate == id {
+			return true
+		}
+	}
+	return false
+}
+
 func TestTagBoardRenders(t *testing.T) {
 	u := previewUI(t)
 	if err := u.app.OpenView(context.Background(), app.ViewInbox); err != nil {

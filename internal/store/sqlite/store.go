@@ -560,6 +560,57 @@ func (s *Store) ListOps(ctx context.Context, limit int) ([]domain.Op, error) {
 // BackupTo writes a consistent copy of the database to path. It checkpoints
 // the write-ahead log first so the copy holds every committed write, then
 // copies the file. An existing file at path is replaced.
+// ReplaceAll clears the live data and writes the given rows in one
+// transaction, preserving their ids, ranks and timestamps. Settings and the
+// device's meta rows stay. It is used when a backup or export is restored.
+func (s *Store) ReplaceAll(ctx context.Context, projects []domain.Project, todos []domain.Todo, comments []domain.Comment, reminders []domain.Reminder, attachments []domain.Attachment) error {
+	stmts := []mysqlite.Statement{
+		{SQL: "DELETE FROM comment"},
+		{SQL: "DELETE FROM reminder"},
+		{SQL: "DELETE FROM todo"},
+		{SQL: "DELETE FROM project"},
+		{SQL: "DELETE FROM attachment"},
+		{SQL: "DELETE FROM op"},
+		{SQL: "DELETE FROM field_clock"},
+	}
+	for _, p := range projects {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO project(id, name, color, rank, archived_at, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{p.ID, p.Name, p.Color, p.Rank, p.ArchivedAt, p.CreatedAt, p.UpdatedAt, p.DeletedAt},
+		})
+	}
+	for _, t := range todos {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO todo(id, project_id, parent_id, rank, title, note_md, tags, status, priority, due_at, start_at, completed_at, archived_at, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{t.ID, t.ProjectID, t.ParentID, t.Rank, t.Title, t.NoteMD, t.Tags, t.Status, t.Priority, t.DueAt, t.StartAt, t.CompletedAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt, t.DeletedAt},
+		})
+	}
+	for _, c := range comments {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO comment(id, todo_id, body_md, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?)",
+			Args: []any{c.ID, c.TodoID, c.BodyMD, c.CreatedAt, c.UpdatedAt, c.DeletedAt},
+		})
+	}
+	for _, r := range reminders {
+		enabled := 0
+		if r.Enabled {
+			enabled = 1
+		}
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO reminder(id, todo_id, fire_at, timezone, rrule, channels, enabled, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{r.ID, r.TodoID, r.FireAt, r.Timezone, r.RRule, r.Channels, enabled, r.CreatedAt, r.UpdatedAt, r.DeletedAt},
+		})
+	}
+	for _, a := range attachments {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO attachment(id, sha256, mime, bytes, width, height, filename, created_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{a.ID, a.Sha256, a.Mime, a.Bytes, a.Width, a.Height, a.Filename, a.CreatedAt, 0},
+		})
+	}
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) BackupTo(ctx context.Context, path string) error {
 	if _, err := s.db.Execute(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
 		return err

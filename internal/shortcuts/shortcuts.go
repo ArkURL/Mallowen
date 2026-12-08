@@ -84,27 +84,31 @@ func From(mods ui.Modifiers, key ui.Key) string {
 	return strings.Join(parts, "+")
 }
 
-// Label shows a binding as the keys a menu shows, as "⇧⌘N", or "".
-func Label(binding string) string {
+// Caps shows a binding as keycaps, as "⇧⌘N" is three, or none.
+func Caps(binding string) []string {
 	mods, key, ok := Parse(binding)
 	if !ok {
-		return ""
+		return nil
 	}
-	var b strings.Builder
+	out := make([]string, 0, 5)
 	if mods&ui.Ctrl != 0 {
-		b.WriteString("⌃")
+		out = append(out, "⌃")
 	}
 	if mods&ui.Alt != 0 {
-		b.WriteString("⌥")
+		out = append(out, "⌥")
 	}
 	if mods&ui.Shift != 0 {
-		b.WriteString("⇧")
+		out = append(out, "⇧")
 	}
 	if mods&ui.Cmd != 0 {
-		b.WriteString("⌘")
+		out = append(out, "⌘")
 	}
-	b.WriteString(keyLabel(key))
-	return b.String()
+	return append(out, keyLabel(key))
+}
+
+// Label shows a binding as the keys a menu shows, as "⇧⌘N", or "".
+func Label(binding string) string {
+	return strings.Join(Caps(binding), "")
 }
 
 var keyNames = map[ui.Key]string{
