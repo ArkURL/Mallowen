@@ -87,8 +87,10 @@ CREATE TABLE IF NOT EXISTS op (
   entity_id TEXT NOT NULL,
   field TEXT NOT NULL,
   value TEXT NOT NULL DEFAULT '',
-  hlc TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+	hlc TEXT NOT NULL,
+	server_seq INTEGER NOT NULL DEFAULT 0,
+	remote INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS op_created ON op(created_at);
 

@@ -4,7 +4,124 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"github.com/arkurl/Mallowen/internal/domain"
 )
+
+func TestSyncOpMetadata(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sync.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CreateProject(ctx, "Sync")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTodo(ctx, p.ID, "", "Task"); err != nil {
+		t.Fatal(err)
+	}
+
+	pending, err := s.PendingOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) == 0 || pending[0].ServerSeq != 0 {
+		t.Fatalf("pending ops = %+v", pending)
+	}
+	pushed := pending[0]
+	if err := s.MarkOpPushed(ctx, pushed.ID, 42); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.PendingOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range pending {
+		if op.ID == pushed.ID {
+			t.Fatal("pushed op is still pending")
+		}
+	}
+	all, err := s.ListOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, op := range all {
+		if op.ID == pushed.ID {
+			found = true
+			if op.ServerSeq != 42 {
+				t.Fatalf("server seq = %d", op.ServerSeq)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("pushed op missing from activity log")
+	}
+	if cursor, err := s.SyncCursor(ctx); err != nil || cursor != 0 {
+		t.Fatalf("initial cursor = %d, %v", cursor, err)
+	}
+	if err := s.SetSyncCursor(ctx, 99); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if cursor, err := s.SyncCursor(ctx); err != nil || cursor != 99 {
+		t.Fatalf("persisted cursor = %d, %v", cursor, err)
+	}
+}
+
+func TestRemoteOpsAreNotPending(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "remote.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	remote := domain.Op{
+		ID: "remote-1", DeviceID: "other", Entity: "todo", EntityID: "t1",
+		Field: "title", Value: `"changed"`, HLC: "1.0.other", ServerSeq: 12, CreatedAt: 1,
+	}
+	if err := s.AddRemoteOp(ctx, remote); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.PendingOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("remote op is pending: %+v", pending)
+	}
+	ops, err := s.ListOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ops) != 1 || ops[0].ID != remote.ID || !ops[0].Remote || ops[0].ServerSeq != 12 {
+		t.Fatalf("remote op = %+v", ops)
+	}
+	// A remote op from an older relay without a sequence still must not be
+	// pushed back.
+	old := remote
+	old.ID = "remote-old"
+	old.ServerSeq = 0
+	if err := s.AddRemoteOp(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = s.PendingOps(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pending) != 0 {
+		t.Fatalf("old remote op is pending: %+v", pending)
+	}
+}
 
 func TestStoreCRUD(t *testing.T) {
 	ctx := context.Background()

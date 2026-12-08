@@ -11,4 +11,9 @@ type Op struct {
 	Value     string
 	HLC       string
 	CreatedAt int64
+	// ServerSeq is the server's sequence for this op, or 0 while it is
+	// still waiting to be pushed.
+	ServerSeq int64
+	// Remote marks an op pulled from the server, so it is never pushed back.
+	Remote bool
 }

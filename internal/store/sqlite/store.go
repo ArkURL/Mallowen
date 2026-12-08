@@ -98,6 +98,37 @@ func (s *Store) migrate(ctx context.Context) error {
 			return err
 		}
 	}
+	opCols, err := s.db.Query(ctx, "PRAGMA table_info(op)")
+	if err != nil {
+		return err
+	}
+	hasServerSeq := false
+	for _, r := range opCols.Values {
+		if len(r) > 1 && asString(r[1]) == "server_seq" {
+			hasServerSeq = true
+			break
+		}
+	}
+	if !hasServerSeq {
+		if _, err := s.db.Execute(ctx, "ALTER TABLE op ADD COLUMN server_seq INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	hasRemote := false
+	for _, r := range opCols.Values {
+		if len(r) > 1 && asString(r[1]) == "remote" {
+			hasRemote = true
+			break
+		}
+	}
+	if !hasRemote {
+		if _, err := s.db.Execute(ctx, "ALTER TABLE op ADD COLUMN remote INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	if _, err := s.db.Execute(ctx, "CREATE INDEX IF NOT EXISTS op_pending ON op(server_seq, created_at)"); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -542,7 +573,7 @@ func (s *Store) ListOps(ctx context.Context, limit int) ([]domain.Op, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, device_id, entity, entity_id, field, value, hlc, created_at
+	rows, err := s.db.Query(ctx, `SELECT id, device_id, entity, entity_id, field, value, hlc, created_at, server_seq, remote
 		FROM op ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -552,9 +583,77 @@ func (s *Store) ListOps(ctx context.Context, limit int) ([]domain.Op, error) {
 		out = append(out, domain.Op{
 			ID: asString(r[0]), DeviceID: asString(r[1]), Entity: asString(r[2]), EntityID: asString(r[3]),
 			Field: asString(r[4]), Value: asString(r[5]), HLC: asString(r[6]), CreatedAt: asInt(r[7]),
+			ServerSeq: asInt(r[8]), Remote: asInt(r[9]) != 0,
 		})
 	}
 	return out, nil
+}
+
+const syncCursorKey = "sync_cursor"
+
+// PendingOps returns local operations the server has not accepted yet,
+// oldest first, so a sync client can push them in order.
+func (s *Store) PendingOps(ctx context.Context, limit int) ([]domain.Op, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.db.Query(ctx, `SELECT id, device_id, entity, entity_id, field, value, hlc, created_at, server_seq, remote
+		FROM op WHERE server_seq = 0 AND remote = 0 ORDER BY created_at, id LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.Op, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		out = append(out, domain.Op{
+			ID: asString(r[0]), DeviceID: asString(r[1]), Entity: asString(r[2]), EntityID: asString(r[3]),
+			Field: asString(r[4]), Value: asString(r[5]), HLC: asString(r[6]), CreatedAt: asInt(r[7]),
+			ServerSeq: asInt(r[8]), Remote: asInt(r[9]) != 0,
+		})
+	}
+	return out, nil
+}
+
+// AddRemoteOp stores an operation pulled from the server. It is kept out of
+// the pending queue even when it had no server sequence from an older relay.
+func (s *Store) AddRemoteOp(ctx context.Context, o domain.Op) error {
+	if o.ID == "" {
+		return errors.New("remote op has no id")
+	}
+	s.clock.Observe(o.HLC)
+	_, err := s.db.Execute(ctx,
+		"INSERT INTO op(id, device_id, entity, entity_id, field, value, hlc, server_seq, remote, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?) ON CONFLICT(id) DO NOTHING",
+		o.ID, o.DeviceID, o.Entity, o.EntityID, o.Field, o.Value, o.HLC, o.ServerSeq, o.CreatedAt)
+	return err
+}
+
+// MarkOpPushed records the server's sequence for an op. It is the point at
+// which a retried push is known to be safe.
+func (s *Store) MarkOpPushed(ctx context.Context, id string, seq int64) error {
+	if id == "" || seq <= 0 {
+		return errors.New("invalid pushed op")
+	}
+	_, err := s.db.Execute(ctx, "UPDATE op SET server_seq = ? WHERE id = ?", seq, id)
+	return err
+}
+
+// SyncCursor is the newest server sequence the local database has pulled.
+func (s *Store) SyncCursor(ctx context.Context) (int64, error) {
+	rows, err := s.db.Query(ctx, "SELECT value FROM meta WHERE key = ?", syncCursorKey)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt(rows.Values[0][0]), nil
+}
+
+// SetSyncCursor stores the newest server sequence pulled.
+func (s *Store) SetSyncCursor(ctx context.Context, seq int64) error {
+	if seq < 0 {
+		return errors.New("negative sync cursor")
+	}
+	return s.SetMeta(ctx, syncCursorKey, strconv.FormatInt(seq, 10))
 }
 
 // BackupTo writes a consistent copy of the database to path. It checkpoints
@@ -572,6 +671,7 @@ func (s *Store) ReplaceAll(ctx context.Context, projects []domain.Project, todos
 		{SQL: "DELETE FROM attachment"},
 		{SQL: "DELETE FROM op"},
 		{SQL: "DELETE FROM field_clock"},
+		{SQL: "DELETE FROM meta WHERE key = 'sync_cursor'"},
 	}
 	for _, p := range projects {
 		stmts = append(stmts, mysqlite.Statement{
