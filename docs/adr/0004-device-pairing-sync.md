@@ -2,6 +2,9 @@
 
 Status: proposed (2026-12-04)
 
+See `docs/sync-server-v1.md` for the concrete v1 wire contract that this
+ADR's protocol is implemented against.
+
 ## Context
 
 ADR-002 defines the local operation log, HLC ordering and field-level LWW.
