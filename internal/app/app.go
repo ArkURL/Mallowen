@@ -292,6 +292,35 @@ func (a *App) MoveToProject(ctx context.Context, todoID, projectID string) error
 	return a.Reload(ctx)
 }
 
+// ReparentTodo moves a todo under another, or to the top level when
+// parentID is empty, keeping its subtasks with it.
+func (a *App) ReparentTodo(ctx context.Context, todoID, parentID string) error {
+	if todoID == "" {
+		return errors.New("missing todo")
+	}
+	if todoID == parentID {
+		return nil
+	}
+	if err := a.store.ReparentTodo(ctx, todoID, parentID); err != nil {
+		return err
+	}
+	a.Status = "status.moved"
+	return a.Reload(ctx)
+}
+
+// MoveTodoBeside places a todo directly before or after another among its
+// siblings, keeping the todo's subtasks with it.
+func (a *App) MoveTodoBeside(ctx context.Context, todoID, targetID string, after bool) error {
+	if todoID == "" || targetID == "" {
+		return errors.New("missing todo")
+	}
+	if err := a.store.MoveTodoBeside(ctx, todoID, targetID, after); err != nil {
+		return err
+	}
+	a.Status = "status.moved"
+	return a.Reload(ctx)
+}
+
 func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, error) {
 	projectID := a.SelectedProject
 	if parentID == "" && a.View != ViewProject && a.Settings.DefaultProject != "" {

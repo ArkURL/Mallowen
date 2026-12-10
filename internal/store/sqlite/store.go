@@ -483,6 +483,206 @@ func (s *Store) MoveTodo(ctx context.Context, id, parentID, rank string) error {
 	return err
 }
 
+// ReparentTodo moves a todo under parentID, or to the top level of its
+// project when parentID is empty. It appends the todo after its new siblings
+// and moves its subtree to the parent's project. A todo cannot move under
+// itself or one of its descendants.
+func (s *Store) ReparentTodo(ctx context.Context, id, parentID string) error {
+	if id == "" {
+		return errors.New("todo id is empty")
+	}
+	rows, err := s.db.Query(ctx, "SELECT project_id FROM todo WHERE id = ? AND deleted_at = 0", id)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 {
+		return ErrNotFound
+	}
+	projectID := asString(rows.Values[0][0])
+	if parentID != "" {
+		if parentID == id {
+			return errors.New("todo cannot be its own parent")
+		}
+		prows, err := s.db.Query(ctx, "SELECT project_id FROM todo WHERE id = ? AND deleted_at = 0", parentID)
+		if err != nil {
+			return err
+		}
+		if len(prows.Values) == 0 {
+			return ErrNotFound
+		}
+		cycle, err := s.db.Query(ctx, "WITH RECURSIVE tree(id) AS (SELECT id FROM todo WHERE id = ? UNION ALL SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id) SELECT id FROM tree WHERE id = ?", id, parentID)
+		if err != nil {
+			return err
+		}
+		if len(cycle.Values) > 0 {
+			return errors.New("todo cannot move under its descendant")
+		}
+		projectID = asString(prows.Values[0][0])
+	}
+	last, err := s.lastSiblingRank(ctx, projectID, parentID)
+	if err != nil {
+		return err
+	}
+	rank := domain.RankAfter(last)
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, 8)
+	if projectID != asString(rows.Values[0][0]) {
+		tree, err := s.db.Query(ctx, "WITH RECURSIVE tree(id) AS (SELECT id FROM todo WHERE id = ? UNION ALL SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id) SELECT id FROM tree", id)
+		if err != nil {
+			return err
+		}
+		for _, r := range tree.Values {
+			rid := asString(r[0])
+			stmts = append(stmts, mysqlite.Statement{
+				SQL:  "UPDATE todo SET project_id = ?, updated_at = ? WHERE id = ?",
+				Args: []any{projectID, now, rid},
+			})
+			stmts = append(stmts, s.record("todo", rid, "project_id", projectID)...)
+		}
+	}
+	stmts = append(stmts, mysqlite.Statement{
+		SQL:  "UPDATE todo SET parent_id = ?, rank = ?, updated_at = ? WHERE id = ?",
+		Args: []any{parentID, rank, now, id},
+	})
+	stmts = append(stmts, s.record("todo", id, "parent_id", parentID)...)
+	stmts = append(stmts, s.record("todo", id, "rank", rank)...)
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// MoveTodoBeside moves a todo next to targetID among its siblings, before
+// or after it. The todo takes the target's parent and project, and its
+// subtree moves with it. It refuses to move a todo beside itself or one of
+// its descendants.
+func (s *Store) MoveTodoBeside(ctx context.Context, id, targetID string, after bool) error {
+	if id == "" || targetID == "" {
+		return errors.New("todo id is empty")
+	}
+	if id == targetID {
+		return nil
+	}
+	rows, err := s.db.Query(ctx, "SELECT project_id FROM todo WHERE id = ? AND deleted_at = 0", id)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 {
+		return ErrNotFound
+	}
+	currentProject := asString(rows.Values[0][0])
+	trows, err := s.db.Query(ctx, "SELECT project_id, parent_id, rank FROM todo WHERE id = ? AND deleted_at = 0", targetID)
+	if err != nil {
+		return err
+	}
+	if len(trows.Values) == 0 {
+		return ErrNotFound
+	}
+	projectID := asString(trows.Values[0][0])
+	parentID := asString(trows.Values[0][1])
+	cycle, err := s.db.Query(ctx, "WITH RECURSIVE tree(id) AS (SELECT id FROM todo WHERE id = ? UNION ALL SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id) SELECT id FROM tree WHERE id = ?", id, targetID)
+	if err != nil {
+		return err
+	}
+	if len(cycle.Values) > 0 {
+		return errors.New("todo cannot move beside its descendant")
+	}
+
+	srows, err := s.db.Query(ctx, "SELECT id, rank FROM todo WHERE project_id = ? AND parent_id = ? AND deleted_at = 0 ORDER BY rank, id", projectID, parentID)
+	if err != nil {
+		return err
+	}
+	type sibling struct{ id, rank string }
+	list := make([]sibling, 0, len(srows.Values))
+	old := make(map[string]string, len(srows.Values))
+	for _, r := range srows.Values {
+		sid := asString(r[0])
+		if sid == id {
+			continue
+		}
+		s := sibling{id: sid, rank: asString(r[1])}
+		list = append(list, s)
+		old[s.id] = s.rank
+	}
+	at := -1
+	for i := range list {
+		if list[i].id == targetID {
+			at = i
+			break
+		}
+	}
+	if at < 0 {
+		return ErrNotFound
+	}
+	if after {
+		at++
+	}
+	order := make([]string, 0, len(list)+1)
+	for i, s := range list {
+		if i == at {
+			order = append(order, id)
+		}
+		order = append(order, s.id)
+	}
+	if at == len(list) {
+		order = append(order, id)
+	}
+
+	lower, upper := "", ""
+	if at > 0 {
+		lower = list[at-1].rank
+	}
+	if at < len(list) {
+		upper = list[at].rank
+	}
+	rank, ok := domain.RankBetween(lower, upper)
+	ranked := map[string]string{id: rank}
+	if !ok {
+		last := ""
+		for _, rid := range order {
+			last = domain.RankAfter(last)
+			ranked[rid] = last
+		}
+		rank = ranked[id]
+	}
+
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(list)*2+6)
+	if projectID != currentProject {
+		tree, err := s.db.Query(ctx, "WITH RECURSIVE tree(id) AS (SELECT id FROM todo WHERE id = ? UNION ALL SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id) SELECT id FROM tree", id)
+		if err != nil {
+			return err
+		}
+		for _, r := range tree.Values {
+			rid := asString(r[0])
+			stmts = append(stmts, mysqlite.Statement{
+				SQL:  "UPDATE todo SET project_id = ?, updated_at = ? WHERE id = ?",
+				Args: []any{projectID, now, rid},
+			})
+			stmts = append(stmts, s.record("todo", rid, "project_id", projectID)...)
+		}
+	}
+	stmts = append(stmts, mysqlite.Statement{
+		SQL:  "UPDATE todo SET parent_id = ?, rank = ?, updated_at = ? WHERE id = ?",
+		Args: []any{parentID, rank, now, id},
+	})
+	stmts = append(stmts, s.record("todo", id, "parent_id", parentID)...)
+	stmts = append(stmts, s.record("todo", id, "rank", rank)...)
+	if !ok {
+		for _, sib := range list {
+			next := ranked[sib.id]
+			if next == "" || next == old[sib.id] {
+				continue
+			}
+			stmts = append(stmts, mysqlite.Statement{
+				SQL:  "UPDATE todo SET rank = ?, updated_at = ? WHERE id = ?",
+				Args: []any{next, now, sib.id},
+			})
+			stmts = append(stmts, s.record("todo", sib.id, "rank", next)...)
+		}
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 // MoveTodoToProject changes the project of a todo and its descendants, and
 // detaches the todo from its parent so it becomes a root of the new project.
 func (s *Store) MoveTodoToProject(ctx context.Context, id, projectID string) error {

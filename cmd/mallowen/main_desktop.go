@@ -1547,10 +1547,13 @@ func (u *uiApp) content(c *ui.Context) {
 		} else {
 			// The rows draw their own indent and arrow, so a row's
 			// background reaches the column's edges like the quick add.
+			u.outline.List.MoveAnimation = &ui.Snappy
 			u.outline.Prefix = func(ui.OutlineRow) {}
-			ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
-				u.row(c, id, true)
-			}).Grow(1)
+			u.treeBody(c, func() {
+				ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
+					u.row(c, id, true)
+				}).Grow(1)
+			})
 		}
 		u.searchPalette(c)
 	})
@@ -2424,6 +2427,20 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	} else if row.Hovered() {
 		row.Background(c.Theme().Surface)
 	}
+	drop := todoDropNone
+	if u.canReparentTodos() && !completing {
+		row.Drag(todoDrag{ID: id})
+		if d, over := ui.DragOver[todoDrag](row); over && u.canDropTodo(d.ID, id) {
+			drop = u.todoDropModeAt(row)
+		}
+	}
+	if drop == todoDropInto {
+		row.Background(c.Theme().Accent.Alpha(0.12))
+		row.Border(1, c.Theme().Accent.Alpha(0.40))
+	}
+	if drop == todoDropBefore || drop == todoDropAfter {
+		u.dropLine(c, row, drop == todoDropAfter)
+	}
 	row.PopoverMenu(func(m *ui.Menu) {
 		if done {
 			if u.applyShortcut(menuEntry(m, "toggle", u.t("app.mark_undone"), lucide.RotateCcw), "complete").Chosen() {
@@ -2525,9 +2542,28 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 						u.chip(c, lucide.Folder, p.Name, false)
 					}
 				}
+				if drop == todoDropInto {
+					pill := ui.Row(c).Height(18).Padding(0, 6).Gap(4).Radius(9).Background(c.Theme().Accent.Alpha(0.16))
+					pill.Children(func() {
+						components.Icon(c, lucide.CornerDownRight).Size(10, 10).TextColor(c.Theme().Accent)
+						ui.Text(c, u.t("app.drop_as_subtask")).FontSize(9).TextColor(c.Theme().Accent)
+					})
+				}
 			})
 		})
 	})
+	if u.canReparentTodos() && !completing {
+		if d, dropped := ui.Drop[todoDrag](row); dropped && u.canDropTodo(d.ID, id) {
+			switch u.todoDropModeAt(row) {
+			case todoDropBefore:
+				u.moveTodoBeside(d.ID, id, false)
+			case todoDropAfter:
+				u.moveTodoBeside(d.ID, id, true)
+			default:
+				u.reparentTodo(d.ID, id)
+			}
+		}
+	}
 }
 
 func (u *uiApp) dayProgress() (done, total int) {
