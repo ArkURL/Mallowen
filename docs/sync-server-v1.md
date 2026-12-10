@@ -1,6 +1,8 @@
 # Mallowen Sync Server v1 API Contract
 
-Status: draft for implementation (2026-12-08)
+Status: draft for implementation (2026-12-08). The reference relay in
+internal/relay implements operations, pagination and blobs; pairing and
+snapshots are still to come.
 
 This document is the concrete wire contract for the self-hosted Mallowen relay. ADR-002 defines why sync is an operation log with client-side merging; ADR-004 defines pairing and the relay model. This contract fixes the v1 request and response shapes, so client and server can be built independently.
 

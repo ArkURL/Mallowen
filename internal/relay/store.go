@@ -1,0 +1,306 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	mysqlite "github.com/egoist/mygo/plugins/sqlite"
+
+	"github.com/arkurl/Mallowen/internal/domain"
+	"github.com/arkurl/Mallowen/internal/syncer"
+)
+
+var (
+	ErrUnauthorized = errors.New("relay: unauthorized")
+	ErrForbidden    = errors.New("relay: forbidden")
+	ErrNotFound     = errors.New("relay: not found")
+)
+
+// Device is an authenticated sync client.
+type Device struct {
+	ID          string
+	WorkspaceID string
+	Name        string
+	Platform    string
+}
+
+// Store is the relay's SQLite database. One store serves one workspace.
+type Store struct {
+	db        *mysqlite.DB
+	workspace string
+}
+
+var schema = []string{
+	"CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+	"CREATE TABLE IF NOT EXISTS device (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, revoked_at INTEGER NOT NULL DEFAULT 0)",
+	"CREATE TABLE IF NOT EXISTS op (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, op_id TEXT NOT NULL, device_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, hlc TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(workspace_id, op_id))",
+	"CREATE INDEX IF NOT EXISTS op_workspace_seq ON op(workspace_id, seq)",
+	"CREATE TABLE IF NOT EXISTS blob (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+	"CREATE TABLE IF NOT EXISTS snapshot (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, blob_path TEXT NOT NULL, created_at INTEGER NOT NULL)",
+}
+
+// OpenStore opens the relay database and creates its schema and single
+// workspace when missing.
+func OpenStore(ctx context.Context, path string) (*Store, error) {
+	db, err := mysqlite.Open(ctx, path, mysqlite.OpenOptions{})
+	if err != nil {
+		return nil, err
+	}
+	s := &Store{db: db}
+	for _, stmt := range schema {
+		if _, err := db.Execute(ctx, stmt); err != nil {
+			_ = db.Close()
+			return nil, err
+		}
+	}
+	rows, err := db.Query(ctx, "SELECT id FROM workspace LIMIT 1")
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if len(rows.Values) == 1 && len(rows.Values[0]) == 1 {
+		s.workspace = asString(rows.Values[0][0])
+		return s, nil
+	}
+	s.workspace = domain.NewID()
+	if _, err := db.Execute(ctx, "INSERT INTO workspace(id, created_at) VALUES(?, ?)", s.workspace, time.Now().UnixMicro()); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// WorkspaceID is the workspace every device and operation belongs to.
+func (s *Store) WorkspaceID() string { return s.workspace }
+
+// Close closes the database.
+func (s *Store) Close() error { return s.db.Close() }
+
+// DeviceCount reports how many devices have been registered.
+func (s *Store) DeviceCount(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "SELECT COUNT(*) FROM device")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return int(asInt(rows.Values[0][0])), nil
+}
+
+// AddDevice registers a device and stores only the SHA-256 of its token.
+func (s *Store) AddDevice(ctx context.Context, name, platform, token string) (Device, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return Device{}, errors.New("relay: empty device token")
+	}
+	if name == "" {
+		name = "device"
+	}
+	if platform == "" {
+		platform = "unknown"
+	}
+	id := domain.NewID()
+	now := time.Now().UnixMicro()
+	sum := sha256.Sum256([]byte(token))
+	if _, err := s.db.Execute(ctx,
+		"INSERT INTO device(id, workspace_id, name, platform, token_hash, created_at, last_seen_at, revoked_at) VALUES(?, ?, ?, ?, ?, ?, ?, 0)",
+		id, s.workspace, name, platform, sum[:], now, now); err != nil {
+		return Device{}, err
+	}
+	return Device{ID: id, WorkspaceID: s.workspace, Name: name, Platform: platform}, nil
+}
+
+// Authenticate resolves a bearer token to a live device.
+func (s *Store) Authenticate(ctx context.Context, token string) (Device, error) {
+	if token == "" {
+		return Device{}, ErrUnauthorized
+	}
+	sum := sha256.Sum256([]byte(token))
+	rows, err := s.db.Query(ctx,
+		"SELECT id, workspace_id, name, platform, revoked_at FROM device WHERE token_hash = ?", sum[:])
+	if err != nil {
+		return Device{}, err
+	}
+	if len(rows.Values) != 1 || len(rows.Values[0]) < 5 {
+		return Device{}, ErrUnauthorized
+	}
+	r := rows.Values[0]
+	if asInt(r[4]) != 0 {
+		return Device{}, ErrForbidden
+	}
+	device := Device{ID: asString(r[0]), WorkspaceID: asString(r[1]), Name: asString(r[2]), Platform: asString(r[3])}
+	if _, err := s.db.Execute(ctx, "UPDATE device SET last_seen_at = ? WHERE id = ?", time.Now().UnixMicro(), device.ID); err != nil {
+		return Device{}, err
+	}
+	return device, nil
+}
+
+// RevokeDevice stops a device from syncing without deleting its data.
+func (s *Store) RevokeDevice(ctx context.Context, id string) error {
+	if id == "" {
+		return errors.New("relay: empty device id")
+	}
+	_, err := s.db.Execute(ctx, "UPDATE device SET revoked_at = ? WHERE id = ? AND revoked_at = 0", time.Now().UnixMicro(), id)
+	return err
+}
+
+// PushOps validates and stores operations from one device. It returns the
+// assigned sequence for each accepted operation, or the existing one when a
+// retry repeats an operation id.
+func (s *Store) PushOps(ctx context.Context, device Device, ops []syncer.Op) (syncer.PushResult, error) {
+	result := syncer.PushResult{Accepted: []syncer.OpSeq{}, Rejected: []syncer.Rejection{}}
+	stmts := make([]mysqlite.Statement, 0, len(ops))
+	valid := make([]syncer.Op, 0, len(ops))
+	for _, op := range ops {
+		if err := validateOp(op); err != nil {
+			result.Rejected = append(result.Rejected, syncer.Rejection{ID: op.ID, Reason: "invalid_op"})
+			continue
+		}
+		op.DeviceID = device.ID
+		valid = append(valid, op)
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO op(workspace_id, op_id, device_id, entity, entity_id, field, value, hlc, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(workspace_id, op_id) DO NOTHING",
+			Args: []any{s.workspace, op.ID, op.DeviceID, op.Entity, op.EntityID, op.Field, op.Value, op.HLC, op.CreatedAt},
+		})
+	}
+	if len(stmts) > 0 {
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return result, err
+		}
+		for _, op := range valid {
+			rows, err := s.db.Query(ctx, "SELECT seq FROM op WHERE workspace_id = ? AND op_id = ?", s.workspace, op.ID)
+			if err != nil {
+				return result, err
+			}
+			if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
+				return result, fmt.Errorf("relay: stored op %s is missing", op.ID)
+			}
+			result.Accepted = append(result.Accepted, syncer.OpSeq{ID: op.ID, Seq: asInt(rows.Values[0][0])})
+		}
+	}
+	return result, nil
+}
+
+// PullOps returns operations after since, oldest first, with one extra row
+// read to report whether more remain.
+func (s *Store) PullOps(ctx context.Context, since int64, limit int) (syncer.PullResult, error) {
+	rows, err := s.db.Query(ctx, "SELECT seq, op_id, device_id, entity, entity_id, field, value, hlc, created_at FROM op WHERE workspace_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?", s.workspace, since, limit+1)
+	if err != nil {
+		return syncer.PullResult{}, err
+	}
+	out := syncer.PullResult{Ops: make([]syncer.Op, 0, len(rows.Values)), Next: since}
+	hasMore := len(rows.Values) > limit
+	if hasMore {
+		rows.Values = rows.Values[:limit]
+	}
+	for _, r := range rows.Values {
+		if len(r) < 9 {
+			return syncer.PullResult{}, errors.New("relay: malformed op row")
+		}
+		out.Ops = append(out.Ops, syncer.Op{
+			ID: asString(r[1]), DeviceID: asString(r[2]), Entity: asString(r[3]),
+			EntityID: asString(r[4]), Field: asString(r[5]), Value: asString(r[6]),
+			HLC: asString(r[7]), CreatedAt: asInt(r[8]), ServerSeq: asInt(r[0]),
+		})
+		out.Next = asInt(r[0])
+	}
+	out.HasMore = hasMore
+	return out, nil
+}
+
+// RecordBlob remembers a blob's size after its file was written.
+func (s *Store) RecordBlob(ctx context.Context, sha string, size int64) error {
+	if sha == "" {
+		return errors.New("relay: empty blob hash")
+	}
+	_, err := s.db.Execute(ctx,
+		"INSERT INTO blob(sha256, bytes, created_at) VALUES(?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
+		sha, size, time.Now().UnixMicro())
+	return err
+}
+
+func validateOp(op syncer.Op) error {
+	if op.ID == "" || len(op.ID) > 128 {
+		return errors.New("invalid op id")
+	}
+	switch op.Entity {
+	case "project", "todo", "comment", "reminder", "attachment":
+	default:
+		return fmt.Errorf("invalid entity %q", op.Entity)
+	}
+	if op.EntityID == "" || len(op.EntityID) > 128 {
+		return errors.New("invalid entity id")
+	}
+	if op.Field == "" || len(op.Field) > 64 {
+		return errors.New("invalid field")
+	}
+	if len(op.Value) == 0 || len(op.Value) > 1<<20 {
+		return errors.New("invalid value size")
+	}
+	if !json.Valid([]byte(op.Value)) {
+		return errors.New("value is not JSON")
+	}
+	if op.CreatedAt < 0 {
+		return errors.New("invalid created_at")
+	}
+	if !validHLC(op.HLC) {
+		return fmt.Errorf("invalid hlc %q", op.HLC)
+	}
+	return nil
+}
+
+func validHLC(v string) bool {
+	parts := strings.SplitN(v, ".", 3)
+	if len(parts) != 3 || parts[2] == "" {
+		return false
+	}
+	wall, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || wall <= 0 {
+		return false
+	}
+	_, err = strconv.ParseUint(parts[1], 10, 32)
+	return err == nil
+}
+
+func asString(v any) string {
+	switch x := v.(type) {
+	case string:
+		return x
+	case []byte:
+		return string(x)
+	case nil:
+		return ""
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func asInt(v any) int64 {
+	switch x := v.(type) {
+	case int64:
+		return x
+	case float64:
+		return int64(x)
+	case string:
+		n, _ := strconv.ParseInt(x, 10, 64)
+		return n
+	case []byte:
+		n, _ := strconv.ParseInt(string(x), 10, 64)
+		return n
+	default:
+		return 0
+	}
+}
+
+func blobHash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
