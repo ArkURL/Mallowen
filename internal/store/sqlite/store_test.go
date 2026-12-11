@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -120,6 +121,48 @@ func TestRemoteOpsAreNotPending(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("old remote op is pending: %+v", pending)
+	}
+}
+
+func TestChangesCountsLocalWritesOnly(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "changes.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	if _, err := s.CreateProject(ctx, "Local"); err != nil {
+		t.Fatal(err)
+	}
+	local := s.Changes()
+	if local == 0 {
+		t.Fatal("local write did not count")
+	}
+
+	if err := s.AddRemoteOp(ctx, domain.Op{
+		ID: "remote-change", DeviceID: "other", Entity: "todo", EntityID: "t1",
+		Field: "title", Value: `"remote"`, HLC: "1000.0.other", ServerSeq: 3, CreatedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Changes(); got != local {
+		t.Fatalf("remote op changed the counter to %d", got)
+	}
+
+	project := domain.Project{ID: "remote-project", Name: "Remote", Rank: "000000000001000", CreatedAt: 1, UpdatedAt: 1}
+	value, err := json.Marshal(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyRemoteOps(ctx, []domain.Op{{
+		ID: "remote-created", DeviceID: "other", Entity: "project", EntityID: project.ID,
+		Field: "created", Value: string(value), HLC: "1001.0.other", ServerSeq: 4, CreatedAt: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Changes(); got != local {
+		t.Fatalf("applying remote ops changed the counter to %d", got)
 	}
 }
 

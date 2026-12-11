@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -36,6 +37,9 @@ type App struct {
 	SelectedProject string
 	SelectedTodo    string
 	Status          string
+
+	// SyncLast is the last successful sync in Unix microseconds, or 0.
+	SyncLast int64
 }
 
 // SetAttachments gives the app the blob store its JSON export and backup
@@ -46,7 +50,9 @@ func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Servic
 	lang, _ := store.GetMeta(ctx, "language")
 	rawSettings, _ := store.GetMeta(ctx, "settings")
 	s := settings.Load(rawSettings)
-	a := &App{store: store, reminderSvc: reminderSvc, Language: i18n.Normalize(lang), Settings: s}
+	rawSync, _ := store.GetMeta(ctx, "sync_last")
+	lastSync, _ := strconv.ParseInt(rawSync, 10, 64)
+	a := &App{store: store, reminderSvc: reminderSvc, Language: i18n.Normalize(lang), Settings: s, SyncLast: lastSync}
 	switch s.StartView {
 	case "inbox":
 		a.View = ViewInbox
@@ -321,6 +327,15 @@ func (a *App) MoveTodoBeside(ctx context.Context, todoID, targetID string, after
 	return a.Reload(ctx)
 }
 
+// RebaseSync clears local sync history and records the live data as new
+// creations, so it can be uploaded to a different relay.
+func (a *App) RebaseSync(ctx context.Context) error {
+	if err := a.store.RebaseSync(ctx); err != nil {
+		return err
+	}
+	return a.Reload(ctx)
+}
+
 func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, error) {
 	projectID := a.SelectedProject
 	if parentID == "" && a.View != ViewProject && a.Settings.DefaultProject != "" {
@@ -491,6 +506,27 @@ func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) error {
 	}
 	a.Settings = s
 	return a.Reload(ctx)
+}
+
+// Changes reports how many local operations have been recorded, so the UI
+// can debounce a sync after edits.
+func (a *App) Changes() uint64 { return a.store.Changes() }
+
+// SetSyncedAt remembers the last successful sync, or clears it at zero.
+func (a *App) SetSyncedAt(ctx context.Context, at time.Time) error {
+	raw := ""
+	if !at.IsZero() {
+		raw = strconv.FormatInt(at.UnixMicro(), 10)
+	}
+	if err := a.store.SetMeta(ctx, "sync_last", raw); err != nil {
+		return err
+	}
+	if at.IsZero() {
+		a.SyncLast = 0
+	} else {
+		a.SyncLast = at.UnixMicro()
+	}
+	return nil
 }
 
 func (a *App) Todo(id string) *domain.Todo {

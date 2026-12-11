@@ -54,6 +54,37 @@ type uiApp struct {
 	settingsWin      *mygo.Window
 	settingsLoading  bool
 	settingsWarm     bool
+	secrets          secretStore
+	syncToken        string
+	syncURLDraft     string
+	syncTokenDraft   string
+	syncDraftLoaded  bool
+	syncBusy         bool
+	syncError        string
+	syncLast         time.Time
+	syncTimer        *time.Timer
+	syncRetry        *time.Timer
+	syncGen          int
+	syncFailures     int
+	syncAuth         bool
+	syncDelay        time.Duration
+	syncPoll         time.Duration
+	pairMode         string
+	pairURL          string
+	pairID           string
+	pairCode         string
+	pairPublic       string
+	pairClaimToken   string
+	pairExpires      time.Time
+	pairStatus       string
+	pairClaimer      string
+	pairClaimerOS    string
+	pairSAS          string
+	pairError        string
+	pairBusy         bool
+	pairGen          int
+	pairJoinCode     string
+	pairPoll         time.Duration
 	activityWin      *mygo.Window
 	activity         []app.Activity
 	activityToday    bool
@@ -1113,10 +1144,7 @@ func (u *uiApp) left(c *ui.Context) {
 			})
 		}).Grow(1).Shrink(1)
 
-		ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Children(func() {
-			ui.Column(c).Width(6).Height(6).Radius(3).Background(c.Theme().TextMuted.Alpha(0.6))
-			ui.Text(c, u.t("app.local_only")).FontSize(10).TextColor(c.Theme().TextMuted)
-		})
+		u.syncFooter(c)
 		manage := ui.Row(c).AlignSelf(ui.Stretch).Height(30).Padding(0, 8).Gap(8).Radius(7)
 		manage.Children(func() {
 			components.Icon(c, lucide.FolderCog).Size(14, 14).TextColor(c.Theme().TextMuted)
@@ -2847,6 +2875,7 @@ func (u *uiApp) detail(c *ui.Context) {
 								return true
 							})
 							in.OnSubmit(func() { u.addSubtask(t.ID) })
+							in.OnShortcut(shortcutMod(), ui.KeyEnter, func() { u.addSubtask(t.ID) })
 						})
 						ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 							ui.Spacer(c)
@@ -3054,7 +3083,10 @@ func main() {
 		} else if rows+files > 0 {
 			log.Printf("attachments cleanup: %d rows, %d files", rows, files)
 		}
-		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general", secrets: keychainSecrets{}}
+		if a.SyncLast > 0 {
+			u.syncLast = time.UnixMicro(a.SyncLast)
+		}
 		u.md.LoadImage = u.loadImage
 		u.list.MoveAnimation = &ui.Snappy
 		u.projectList.MoveAnimation = &ui.Snappy
@@ -3082,6 +3114,46 @@ func main() {
 		u.shell = shell
 		win = shell.Window()
 		u.win = win
+		if u.app.Settings.SyncURL != "" {
+			go func() {
+				token, err := u.loadSyncToken()
+				win.Update(func() {
+					if u.win != win {
+						return
+					}
+					if err != nil {
+						u.syncError = err.Error()
+						return
+					}
+					u.syncToken = token
+					if token != "" {
+						u.startSync()
+					}
+				})
+			}()
+		}
+		stopSyncWatch := make(chan struct{})
+		go u.watchLocalChanges(stopSyncWatch, func() {
+			win.Update(func() {
+				if u.win != win {
+					return
+				}
+				u.scheduleSync()
+			})
+		})
+		win.OnFocus(func() {
+			u.scheduleSync()
+		})
+		mygo.Network.OnChanged(func(status mygo.NetworkStatus) {
+			if !status.Online {
+				return
+			}
+			win.Update(func() {
+				if u.win == win {
+					u.scheduleSync()
+				}
+			})
+		})
 		u.closer = svc.OnOpen(func(todoID string) {
 			win.Update(func() { _ = a.OpenTodo(context.Background(), todoID) })
 		})
@@ -3089,6 +3161,13 @@ func main() {
 			_ = a.OpenTodo(ctx, todo)
 		}
 		win.OnClosed(func() {
+			close(stopSyncWatch)
+			if u.syncTimer != nil {
+				u.syncTimer.Stop()
+			}
+			if u.syncRetry != nil {
+				u.syncRetry.Stop()
+			}
 			_ = st.Close()
 			mygo.App.Quit()
 		})

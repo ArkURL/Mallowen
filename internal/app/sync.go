@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	"github.com/arkurl/Mallowen/internal/syncer"
 )
@@ -14,10 +16,26 @@ type SyncResult struct {
 	Rejected int
 }
 
-// SyncOnce pushes pending local operations and pulls remote operations after
-// the stored cursor. It does not schedule itself; the window can call it on
-// launch, on foreground, after a debounced write, or from the sync settings.
+// SyncOnce exchanges operations and reloads the visible data when a pull
+// changed it. It does not schedule itself; the window calls it on launch,
+// after a debounced write, or from the sync settings.
 func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, error) {
+	result, err := a.SyncExchange(ctx, client)
+	if err != nil {
+		return result, err
+	}
+	if result.Pulled > 0 {
+		if err := a.Reload(ctx); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
+// SyncExchange pushes and pulls operations without touching the App's
+// visible copies, so it may run off the UI thread. The caller reloads once
+// the exchange is done.
+func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResult, error) {
 	var result SyncResult
 	for {
 		pending, err := a.store.PendingOps(ctx, 200)
@@ -85,10 +103,51 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 			return result, fmt.Errorf("sync: server returned more operations without advancing")
 		}
 	}
-	if result.Pulled > 0 {
-		if err := a.Reload(ctx); err != nil {
-			return result, err
-		}
+	if err := a.syncBlobs(ctx, client); err != nil {
+		return result, err
 	}
 	return result, nil
+}
+
+// syncBlobs uploads local attachment bytes and fills in missing remote ones.
+// A blob the relay no longer has is left for the UI's placeholder.
+func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
+	if a.attachments == nil {
+		return nil
+	}
+	list, err := a.store.ListAttachments(ctx)
+	if err != nil {
+		return err
+	}
+	for _, meta := range list {
+		if meta.Sha256 == "" {
+			continue
+		}
+		if a.attachments.Has(meta.Sha256) {
+			_, data, err := a.attachments.Get(ctx, meta.ID)
+			if err != nil {
+				return fmt.Errorf("read attachment %s: %w", meta.ID, err)
+			}
+			if err := client.PutBlob(ctx, meta.Sha256, data); err != nil {
+				var api *syncer.APIError
+				if errors.As(err, &api) && api.StatusCode == http.StatusRequestEntityTooLarge {
+					continue
+				}
+				return err
+			}
+			continue
+		}
+		data, err := client.GetBlob(ctx, meta.Sha256)
+		if err != nil {
+			var api *syncer.APIError
+			if errors.As(err, &api) && api.StatusCode == 404 {
+				continue
+			}
+			return err
+		}
+		if err := a.attachments.PutBlob(meta.Sha256, data); err != nil {
+			return err
+		}
+	}
+	return nil
 }

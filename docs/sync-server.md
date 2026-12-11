@@ -47,12 +47,42 @@ address without TLS.
 - "GET /healthz" returns "ok" without authentication.
 - "POST /v1/ops" and "GET /v1/ops" exchange operations.
 - "PUT /v1/blobs/{sha256}" and "GET /v1/blobs/{sha256}" exchange attachments.
+- "POST /v1/pairings", claim, status, confirm and complete pair a device.
+- "GET /v1/devices" and "DELETE /v1/devices/{id}" list and revoke devices.
 - "GET /v1/snapshot" currently returns 404 "not_found"; new devices replay
   operations from sequence 0.
 
 Every "/v1" request needs "Authorization: Bearer <token>". Tokens are stored
 as SHA-256 hashes; the plaintext token is only printed when a device is
 created.
+
+## Client
+
+Settings → Sync holds the server URL and device token. The token is kept in
+the system keychain, not in the database. "Save and connect" stores both and
+starts a sync; "Sync now" runs one on demand; "Disconnect" clears them after
+asking. Changing to another server asks first, then rebases the local history
+so the current data uploads to the new server.
+
+Settings → Sync → Pair devices creates an 8-character code on the trusted
+device, or joins with one. Both devices show a six-digit security code; the
+trusted device confirms only when the numbers match, and the joining device
+saves its new token to the keychain automatically.
+
+The app syncs at launch, after saving the sync settings, after local writes
+once they have been quiet for about a second, when the window gains focus,
+and when the network comes back. Remote operations and sync bookkeeping do
+not trigger another sync. The sidebar shows the current state; clicking it
+opens the sync settings.
+
+Attachments upload and download with the operations: a device missing a
+blob asks the relay for it, and one holding it uploads it again idempotently.
+A relay that no longer has a blob leaves the existing placeholder in place.
+
+Failures retry with a growing pause (2s, 5s, 15s, then 60s). An invalid or
+revoked token stops retrying until a new token is saved. Importing or
+restoring data disconnects sync and records the imported rows for a fresh
+upload, so two histories are not mixed.
 
 ## Backup
 
@@ -62,9 +92,6 @@ user's data.
 
 ## Not implemented yet
 
-- Pairing, device listing and revoke API. Devices are added with
-  "-add-device" for now; revoking needs direct database access.
 - Snapshots and the 410 snapshot_required path.
 - Rate limiting, request ids and E2EE.
-- Client settings, token storage and scheduling; "app.SyncOnce" exists but
-  the window does not call it yet.
+- A device list and revoke screen in the app; the relay endpoints exist.

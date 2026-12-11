@@ -63,6 +63,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/ops", s.ops)
 	mux.HandleFunc("/v1/snapshot", s.snapshot)
 	mux.HandleFunc("/v1/blobs/", s.blob)
+	mux.HandleFunc("/v1/pairings", s.pairings)
+	mux.HandleFunc("/v1/pairings/", s.pairings)
+	mux.HandleFunc("/v1/devices", s.devices)
+	mux.HandleFunc("/v1/devices/", s.devices)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
@@ -281,6 +285,222 @@ func (s *Server) storeBlob(sha string, data []byte) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+func (s *Server) pairings(w http.ResponseWriter, r *http.Request) {
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/pairings"), "/")
+	if path == "" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		s.createPairing(w, r)
+		return
+	}
+	parts := strings.Split(path, "/")
+	if len(parts) == 2 && parts[1] == "claim" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		s.claimPairing(w, r, parts[0])
+		return
+	}
+	if len(parts) == 2 && parts[1] == "confirm" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		s.confirmPairing(w, r, parts[0])
+		return
+	}
+	if len(parts) == 2 && parts[1] == "complete" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		s.completePairing(w, r)
+		return
+	}
+	if len(parts) == 1 {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w, "GET")
+			return
+		}
+		s.pairingStatus(w, r, parts[0])
+		return
+	}
+	writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
+}
+
+func (s *Server) createPairing(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	var req syncer.PairingRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	pairing, code, err := s.store.CreatePairing(r.Context(), device, req.PublicKey)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, syncer.PairingCreated{
+		PairingID: pairing.ID, Code: code, ExpiresAt: pairing.ExpiresAt,
+	})
+}
+
+func (s *Server) claimPairing(w http.ResponseWriter, r *http.Request, code string) {
+	var req syncer.PairingClaim
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	name := strings.TrimSpace(req.DeviceName)
+	if name == "" {
+		name = "device"
+	}
+	platform := strings.TrimSpace(req.Platform)
+	if platform == "" {
+		platform = "unknown"
+	}
+	pairing, token, err := s.store.ClaimPairing(r.Context(), code, name, platform, req.PublicKey)
+	if err != nil {
+		s.pairingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, syncer.PairingJoined{
+		PairingID: pairing.ID, InitiatorPublicKey: pairing.InitiatorPublic,
+		ExpiresAt: pairing.ExpiresAt, ClaimToken: token,
+	})
+}
+
+func (s *Server) pairingStatus(w http.ResponseWriter, r *http.Request, id string) {
+	device, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	pairing, err := s.store.Pairing(r.Context(), device.ID, id)
+	if err != nil {
+		s.pairingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, syncer.PairingStatus{
+		PairingID: pairing.ID, Status: pairing.Status,
+		ClaimerName: pairing.ClaimerName, ClaimerPlatform: pairing.ClaimerPlatform,
+		ClaimerPublicKey: pairing.ClaimerPublic, ExpiresAt: pairing.ExpiresAt,
+	})
+}
+
+func (s *Server) confirmPairing(w http.ResponseWriter, r *http.Request, id string) {
+	device, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	var req syncer.PairingConfirm
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.store.ConfirmPairing(r.Context(), device.ID, id, req.SASOK, req.KeyEnvelope); err != nil {
+		s.pairingError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) completePairing(w http.ResponseWriter, r *http.Request) {
+	token := pairingToken(r)
+	if token == "" {
+		w.Header().Set("WWW-Authenticate", "Pairing")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "missing pairing token")
+		return
+	}
+	device, token, err := s.store.CompletePairing(r.Context(), token)
+	if err != nil {
+		s.pairingError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, syncer.PairingCompleted{
+		DeviceID: device.ID, Token: token, WorkspaceID: device.WorkspaceID,
+	})
+}
+
+func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/devices"), "/")
+	if path != "" {
+		if r.Method != http.MethodDelete {
+			methodNotAllowed(w, "DELETE")
+			return
+		}
+		device, ok := s.authenticate(w, r)
+		if !ok {
+			return
+		}
+		_ = device
+		if err := s.store.RevokeDevice(r.Context(), path); err != nil {
+			s.fail(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	if _, ok := s.authenticate(w, r); !ok {
+		return
+	}
+	list, err := s.store.Devices(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	out := syncer.DeviceList{Devices: make([]syncer.DeviceInfo, 0, len(list))}
+	for _, d := range list {
+		out.Devices = append(out.Devices, syncer.DeviceInfo{
+			ID: d.ID, Name: d.Name, Platform: d.Platform,
+			CreatedAt: d.CreatedAt, LastSeenAt: d.LastSeenAt, RevokedAt: d.RevokedAt,
+		})
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) pairingError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, ErrPairingExpired):
+		writeError(w, http.StatusGone, "pairing_expired", "pairing has expired")
+	case errors.Is(err, ErrPairingConflict):
+		writeError(w, http.StatusConflict, "pairing_conflict", "pairing is no longer available")
+	case errors.Is(err, ErrSASMismatch):
+		writeError(w, http.StatusConflict, "sas_mismatch", "the pairing was rejected")
+	case errors.Is(err, ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "pairing not found")
+	case errors.Is(err, ErrUnauthorized):
+		w.Header().Set("WWW-Authenticate", "Pairing")
+		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid pairing token")
+	default:
+		s.fail(w, err)
+	}
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, value any) bool {
+	body := http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(body).Decode(value); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+func pairingToken(r *http.Request) string {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "Pairing "
+	if len(h) <= len(prefix) || !strings.EqualFold(h[:len(prefix)], prefix) {
+		return ""
+	}
+	return strings.TrimSpace(h[len(prefix):])
 }
 
 func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (Device, bool) {

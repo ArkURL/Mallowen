@@ -87,3 +87,71 @@ type ErrorResponse struct {
 	Error   string `json:"error"`
 	Message string `json:"message,omitempty"`
 }
+
+// PairingRequest starts a pairing from an authenticated device.
+type PairingRequest struct {
+	DeviceName string `json:"device_name"`
+	Platform   string `json:"platform"`
+	PublicKey  string `json:"public_key,omitempty"`
+}
+
+// PairingCreated is the code the other device types in.
+type PairingCreated struct {
+	PairingID string `json:"pairing_id"`
+	Code      string `json:"code"`
+	ExpiresAt int64  `json:"expires_at"`
+}
+
+// PairingClaim joins a pairing with its code.
+type PairingClaim struct {
+	DeviceName string `json:"device_name"`
+	Platform   string `json:"platform"`
+	PublicKey  string `json:"public_key,omitempty"`
+}
+
+// PairingJoined is the claim response, with the initiator's public key for
+// the short authentication string and the one-time claim token.
+type PairingJoined struct {
+	PairingID          string `json:"pairing_id"`
+	InitiatorPublicKey string `json:"initiator_public_key,omitempty"`
+	ExpiresAt          int64  `json:"expires_at"`
+	ClaimToken         string `json:"claim_token"`
+}
+
+// PairingStatus is what the initiator polls while a device claims.
+type PairingStatus struct {
+	PairingID        string `json:"pairing_id"`
+	Status           string `json:"status"`
+	ClaimerName      string `json:"claimer_name,omitempty"`
+	ClaimerPlatform  string `json:"claimer_platform,omitempty"`
+	ClaimerPublicKey string `json:"claimer_public_key,omitempty"`
+	ExpiresAt        int64  `json:"expires_at"`
+}
+
+// PairingConfirm accepts or rejects the claimed device.
+type PairingConfirm struct {
+	SASOK       bool   `json:"sas_ok"`
+	KeyEnvelope string `json:"key_envelope,omitempty"`
+}
+
+// PairingCompleted is the new device's credentials.
+type PairingCompleted struct {
+	DeviceID    string `json:"device_id"`
+	Token       string `json:"token"`
+	WorkspaceID string `json:"workspace_id"`
+}
+
+// DeviceInfo is one device in the settings list.
+type DeviceInfo struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Platform   string `json:"platform"`
+	CreatedAt  int64  `json:"created_at"`
+	LastSeenAt int64  `json:"last_seen_at"`
+	RevokedAt  int64  `json:"revoked_at"`
+}
+
+// DeviceList is the response to GET /v1/devices.
+type DeviceList struct {
+	Devices []DeviceInfo `json:"devices"`
+}

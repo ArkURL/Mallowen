@@ -44,6 +44,9 @@ var schema = []string{
 	"CREATE INDEX IF NOT EXISTS op_workspace_seq ON op(workspace_id, seq)",
 	"CREATE TABLE IF NOT EXISTS blob (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL)",
 	"CREATE TABLE IF NOT EXISTS snapshot (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, blob_path TEXT NOT NULL, created_at INTEGER NOT NULL)",
+	"CREATE TABLE IF NOT EXISTS pairing (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, code_hash BLOB NOT NULL UNIQUE, initiator_device TEXT NOT NULL, initiator_public_key TEXT NOT NULL DEFAULT '', claimer_name TEXT NOT NULL DEFAULT '', claimer_platform TEXT NOT NULL DEFAULT '', claimer_public_key TEXT NOT NULL DEFAULT '', claim_token_hash BLOB, status TEXT NOT NULL, key_envelope TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0)",
+	"CREATE INDEX IF NOT EXISTS pairing_code ON pairing(code_hash)",
+	"CREATE INDEX IF NOT EXISTS pairing_claim ON pairing(claim_token_hash)",
 }
 
 // OpenStore opens the relay database and creates its schema and single

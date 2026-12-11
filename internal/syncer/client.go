@@ -139,7 +139,66 @@ func (c *Client) GetBlob(ctx context.Context, sha string) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
+// CreatePairing asks the relay for a code another device can claim.
+func (c *Client) CreatePairing(ctx context.Context, req PairingRequest) (PairingCreated, error) {
+	var out PairingCreated
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/pairings", req, &out); err != nil {
+		return PairingCreated{}, err
+	}
+	return out, nil
+}
+
+// ClaimPairing joins a pairing with its code. It needs no bearer token.
+func (c *Client) ClaimPairing(ctx context.Context, code string, req PairingClaim) (PairingJoined, error) {
+	var out PairingJoined
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/pairings/"+url.PathEscape(code)+"/claim", req, &out); err != nil {
+		return PairingJoined{}, err
+	}
+	return out, nil
+}
+
+// PairingStatus polls a pairing the authenticated device started.
+func (c *Client) PairingStatus(ctx context.Context, id string) (PairingStatus, error) {
+	var out PairingStatus
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/pairings/"+url.PathEscape(id), nil, &out); err != nil {
+		return PairingStatus{}, err
+	}
+	return out, nil
+}
+
+// ConfirmPairing accepts or rejects the device that claimed a pairing.
+func (c *Client) ConfirmPairing(ctx context.Context, id string, req PairingConfirm) error {
+	return c.doJSON(ctx, http.MethodPost, "/v1/pairings/"+url.PathEscape(id)+"/confirm", req, nil)
+}
+
+// CompletePairing turns a claim token into a device token.
+func (c *Client) CompletePairing(ctx context.Context, id, claimToken string) (PairingCompleted, error) {
+	var out PairingCompleted
+	if err := c.doJSONAuth(ctx, http.MethodPost, "/v1/pairings/"+url.PathEscape(id)+"/complete", nil, "Pairing "+claimToken, "", &out); err != nil {
+		return PairingCompleted{}, err
+	}
+	return out, nil
+}
+
+// Devices lists the workspace's paired devices.
+func (c *Client) Devices(ctx context.Context) (DeviceList, error) {
+	var out DeviceList
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/devices", nil, &out); err != nil {
+		return DeviceList{}, err
+	}
+	return out, nil
+}
+
+// RevokeDevice stops a device from syncing.
+func (c *Client) RevokeDevice(ctx context.Context, id string) error {
+	return c.doJSON(ctx, http.MethodDelete, "/v1/devices/"+url.PathEscape(id), nil, nil)
+}
+
 func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) error {
+	return c.doJSONAuth(ctx, method, path, in, "", "", out)
+}
+
+func (c *Client) doJSONAuth(ctx context.Context, method, path string, in any, auth, contentType string, out any) error {
 	var body []byte
 	var err error
 	if in != nil {
@@ -148,7 +207,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 			return err
 		}
 	}
-	resp, err := c.do(ctx, method, path, body, "application/json")
+	if contentType == "" {
+		contentType = "application/json"
+	}
+	resp, err := c.doWithAuth(ctx, method, path, body, contentType, auth)
 	if err != nil {
 		return err
 	}
@@ -160,6 +222,10 @@ func (c *Client) doJSON(ctx context.Context, method, path string, in, out any) e
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body []byte, contentType string) (*http.Response, error) {
+	return c.doWithAuth(ctx, method, path, body, contentType, "")
+}
+
+func (c *Client) doWithAuth(ctx context.Context, method, path string, body []byte, contentType, auth string) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -168,8 +234,11 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, conte
 	if err != nil {
 		return nil, err
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
+	if auth == "" && c.Token != "" {
+		auth = "Bearer " + c.Token
+	}
+	if auth != "" {
+		req.Header.Set("Authorization", auth)
 	}
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {

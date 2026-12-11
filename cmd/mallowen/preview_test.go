@@ -39,7 +39,7 @@ func previewUI(t *testing.T) *uiApp {
 		t.Fatal(err)
 	}
 	a.SetAttachments(svc)
-	u := &uiApp{app: a, attachments: svc, bits: map[string]*ui.Bitmap{}, settingsSection: "general"}
+	u := &uiApp{app: a, attachments: svc, bits: map[string]*ui.Bitmap{}, settingsSection: "general", secrets: &memorySecrets{}}
 	u.md.LoadImage = u.loadImage
 	for _, name := range []string{"产品发布", "个人"} {
 		if err := a.AddProject(ctx, name); err != nil {

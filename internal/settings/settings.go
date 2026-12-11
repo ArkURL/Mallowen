@@ -32,6 +32,7 @@ type Settings struct {
 	TagOrder          []string          `json:"tag_order"`
 	TagColors         map[string]string `json:"tag_colors"`     // tag name to #rrggbb or #rrggbbaa
 	ProjectColors     map[string]string `json:"project_colors"` // project id to #rrggbb or #rrggbbaa
+	SyncURL           string            `json:"sync_url"`       // self-hosted relay base URL
 }
 
 func Default() Settings {

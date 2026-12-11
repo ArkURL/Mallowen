@@ -57,6 +57,15 @@ func (s *Service) Get(ctx context.Context, id string) (domain.Attachment, []byte
 	return a, data, nil
 }
 
+// Has reports whether the blob store already holds the picture.
+func (s *Service) Has(sha string) bool {
+	if sha == "" {
+		return false
+	}
+	_, err := os.Stat(s.path(sha))
+	return err == nil
+}
+
 // PutBlob writes a picture into the blob store under its content hash, as
 // an import or a restored backup does. Its metadata row is written with the
 // rest of the snapshot.

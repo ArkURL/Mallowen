@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	mysqlite "github.com/egoist/mygo/plugins/sqlite"
@@ -25,10 +26,11 @@ var schemaSQL string
 var ErrNotFound = errors.New("not found")
 
 type Store struct {
-	db     *mysqlite.DB
-	path   string
-	clock  *op.Clock
-	device string
+	db      *mysqlite.DB
+	changes atomic.Uint64
+	path    string
+	clock   *op.Clock
+	device  string
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -859,6 +861,54 @@ func (s *Store) SetSyncCursor(ctx context.Context, seq int64) error {
 // BackupTo writes a consistent copy of the database to path. It checkpoints
 // the write-ahead log first so the copy holds every committed write, then
 // copies the file. An existing file at path is replaced.
+// RebaseSync clears the operation log and field clocks, then records every
+// live row as a creation. It lets the database move to a new relay without
+// carrying the old server's history or cursor.
+func (s *Store) RebaseSync(ctx context.Context) error {
+	projects, err := s.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	todos, err := s.ListAllTodos(ctx)
+	if err != nil {
+		return err
+	}
+	comments, err := s.ListAllComments(ctx)
+	if err != nil {
+		return err
+	}
+	reminders, err := s.ListReminders(ctx)
+	if err != nil {
+		return err
+	}
+	attachments, err := s.ListAttachments(ctx)
+	if err != nil {
+		return err
+	}
+	stmts := []mysqlite.Statement{
+		{SQL: "DELETE FROM op"},
+		{SQL: "DELETE FROM field_clock"},
+		{SQL: "DELETE FROM meta WHERE key = 'sync_cursor'"},
+	}
+	for _, p := range projects {
+		stmts = append(stmts, s.record("project", p.ID, "created", p)...)
+	}
+	for _, t := range todos {
+		stmts = append(stmts, s.record("todo", t.ID, "created", t)...)
+	}
+	for _, c := range comments {
+		stmts = append(stmts, s.record("comment", c.ID, "created", c)...)
+	}
+	for _, r := range reminders {
+		stmts = append(stmts, s.record("reminder", r.ID, "created", r)...)
+	}
+	for _, a := range attachments {
+		stmts = append(stmts, s.record("attachment", a.ID, "created", a)...)
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 // ReplaceAll clears the live data and writes the given rows in one
 // transaction, preserving their ids, ranks and timestamps. Settings and the
 // device's meta rows stay. It is used when a backup or export is restored.
@@ -1002,7 +1052,12 @@ func (s *Store) DeleteComment(ctx context.Context, id string) error {
 	return err
 }
 
+// Changes counts local operations recorded since the store opened. Remote
+// operations and sync bookkeeping do not change it.
+func (s *Store) Changes() uint64 { return s.changes.Load() }
+
 func (s *Store) record(entity, entityID, field string, value any) []mysqlite.Statement {
+	s.changes.Add(1)
 	hlc := s.clock.Now()
 	b, _ := json.Marshal(value)
 	now := time.Now().UnixMicro()
