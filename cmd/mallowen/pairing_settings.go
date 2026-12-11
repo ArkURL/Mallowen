@@ -351,11 +351,13 @@ func sasText(s string) string {
 func (u *uiApp) pairingGroup(c *ui.Context) {
 	u.settingsGroup(c, u.t("settings.pairing"), func() {
 		if u.pairMode == "" {
-			row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(8)
+			ui.Text(c, u.t("settings.pairing_desc")).FontSize(10.5).TextColor(c.Theme().TextMuted).Padding(13, 9)
+			row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 0, 13, 10).Gap(8)
 			row.Children(func() {
-				ui.Spacer(c)
-				if ui.Button(c, u.t("settings.pairing_show")).Disabled(!u.syncConfigured() || u.pairBusy).Clicked() {
-					u.startPairingHost()
+				if u.syncConfigured() {
+					if ui.Button(c, u.t("settings.pairing_show")).Disabled(u.pairBusy).Clicked() {
+						u.startPairingHost()
+					}
 				}
 				if ui.Button(c, u.t("settings.pairing_join")).Disabled(u.pairBusy).Clicked() {
 					u.pairMode = "join"
@@ -369,8 +371,7 @@ func (u *uiApp) pairingGroup(c *ui.Context) {
 }
 
 func (u *uiApp) pairingPanel(c *ui.Context) {
-	card := ui.Column(c).AlignSelf(ui.Stretch).Padding(12).Gap(8).Radius(9).
-		Background(c.Theme().Background).Border(1, c.Theme().Border)
+	card := ui.Column(c).AlignSelf(ui.Stretch).Padding(14, 11).Gap(8)
 	card.Children(func() {
 		if u.pairMode == "host" {
 			u.hostPairing(c)
@@ -441,7 +442,10 @@ func (u *uiApp) hostPairing(c *ui.Context) {
 
 func (u *uiApp) joinPairing(c *ui.Context) {
 	if u.pairID == "" {
-		ui.Text(c, u.t("settings.pairing_enter")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
+		ui.Text(c, u.t("settings.pairing_join_hint")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+		ui.Text(c, u.t("settings.sync_url")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
+		ui.TextInput(c, &u.syncURLDraft).AlignSelf(ui.Stretch).Height(28).Placeholder("https://sync.example.com")
+		ui.Text(c, u.t("settings.pairing_code")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
 		row := ui.Row(c).AlignSelf(ui.Stretch).Gap(8)
 		row.Children(func() {
 			in := ui.TextInput(c, &u.pairJoinCode).Height(28).Grow(1).Placeholder(u.t("settings.pairing_code"))

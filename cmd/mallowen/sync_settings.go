@@ -11,7 +11,6 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
-	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/syncer"
@@ -150,22 +149,13 @@ func (u *uiApp) startSync() {
 	}
 	u.syncBusy = true
 	u.syncError = ""
-	if u.win == nil {
-		result, err := u.app.SyncExchange(context.Background(), client)
-		u.finishSync(result, err)
-		return
+	if u.win != nil {
+		u.win.Invalidate()
 	}
-	win := u.win
-	win.Invalidate()
-	go func() {
+	u.pairingGo(func() {
 		result, err := u.app.SyncExchange(context.Background(), client)
-		win.Update(func() {
-			if u.win != win {
-				return
-			}
-			u.finishSync(result, err)
-		})
-	}()
+		u.updateUI(func() { u.finishSync(result, err) })
+	})
 }
 
 func (u *uiApp) finishSync(result app.SyncResult, err error) {
@@ -179,7 +169,7 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 		u.syncRetry = nil
 		u.syncLast = time.Now()
 		_ = u.app.SetSyncedAt(context.Background(), u.syncLast)
-		if result.Pulled > 0 || result.Bootstrapped {
+		if result.Pulled > 0 || result.Adopted {
 			ctx := context.Background()
 			if err := u.app.Reload(ctx); err != nil {
 				u.syncError = err.Error()
@@ -196,11 +186,22 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 	}
 }
 
+// forgetSyncToken drops a token the relay rejected, so the keychain does not
+// keep credentials that no longer work.
+func (u *uiApp) forgetSyncToken() {
+	if u.secrets != nil {
+		_ = u.secrets.Set(syncTokenKey, "")
+	}
+	u.syncToken = ""
+	u.syncTokenDraft = ""
+}
+
 func (u *uiApp) syncFailed(err error) {
 	var api *syncer.APIError
 	if errors.As(err, &api) && (api.StatusCode == 401 || api.StatusCode == 403) {
 		u.syncAuth = true
 		u.syncError = u.t("settings.sync_auth_failed")
+		u.forgetSyncToken()
 		return
 	}
 	u.syncError = err.Error()
@@ -248,18 +249,49 @@ func (u *uiApp) syncNow() {
 	u.startSync()
 }
 
-func (u *uiApp) syncStatusText() string {
+// syncTone is how a sync state looks.
+type syncTone int
+
+const (
+	syncIdle syncTone = iota
+	syncOK
+	syncBad
+)
+
+// syncStatus summarizes the sync state once, so the sidebar and the settings
+// page never disagree about it.
+type syncStatus struct {
+	label  string
+	detail string
+	tone   syncTone
+}
+
+func (u *uiApp) syncStatus() syncStatus {
+	url := strings.TrimSpace(u.app.Settings.SyncURL)
 	switch {
 	case u.syncBusy:
-		return u.t("settings.sync_busy")
-	case u.syncError != "":
-		return u.syncError
+		return syncStatus{label: u.t("settings.sync_busy"), detail: url, tone: syncOK}
+	case u.syncAuth:
+		return syncStatus{label: u.t("app.sync_revoked"), detail: u.t("settings.sync_revoked_hint"), tone: syncBad}
+	case u.syncConfigured() && u.syncError != "":
+		return syncStatus{label: u.t("app.sync_failed"), detail: u.syncError, tone: syncBad}
 	case !u.syncConfigured():
-		return u.t("settings.sync_off")
+		return syncStatus{label: u.t("app.local_only"), detail: u.t("settings.sync_off_hint"), tone: syncIdle}
 	case u.syncLast.IsZero():
-		return u.t("settings.sync_never")
+		return syncStatus{label: u.t("app.sync_connected"), detail: url, tone: syncOK}
 	default:
-		return u.tf("settings.sync_last", u.dueLabel(u.syncLast))
+		return syncStatus{label: u.tf("app.synced", u.syncAge(u.syncLast)), detail: url, tone: syncOK}
+	}
+}
+
+func (u *uiApp) syncColor(c *ui.Context, tone syncTone) ui.Color {
+	switch tone {
+	case syncOK:
+		return c.Theme().Accent
+	case syncBad:
+		return c.Theme().Danger
+	default:
+		return c.Theme().TextMuted
 	}
 }
 
@@ -327,6 +359,7 @@ func (u *uiApp) saveSyncConfig() {
 	u.app.Settings.SyncURL = url
 	u.syncURLDraft = url
 	u.syncDraftLoaded = true
+	u.syncManual = false
 	u.syncError = ""
 	u.syncAuth = false
 	u.syncFailures = 0
@@ -420,8 +453,80 @@ func (u *uiApp) settingsSync(c *ui.Context) {
 		u.syncURLDraft = u.app.Settings.SyncURL
 		u.syncDraftLoaded = true
 	}
+	if u.syncConfigured() && !u.devicesLoaded && !u.devicesBusy && u.win != nil {
+		u.loadDevices()
+	}
 	u.settingsHeader(c, u.t("settings.sync"))
-	u.settingsGroup(c, u.t("settings.sync_server"), func() {
+	u.syncHero(c)
+	if u.syncManual {
+		u.syncManualGroup(c)
+	}
+	if u.syncConfigured() || u.pairMode != "" {
+		u.pairingGroup(c)
+	}
+	if u.syncConfigured() {
+		u.deviceGroup(c)
+	}
+}
+
+// syncHero is the state and the primary actions of the sync page.
+func (u *uiApp) syncHero(c *ui.Context) {
+	status := u.syncStatus()
+	tone := u.syncColor(c, status.tone)
+	card := ui.Column(c).AlignSelf(ui.Stretch).Gap(9).Padding(16, 14).Radius(10).
+		Background(c.Theme().Surface).Border(1, c.Theme().Border)
+	card.Children(func() {
+		head := ui.Row(c).AlignSelf(ui.Stretch).Gap(9).Center()
+		head.Children(func() {
+			if u.syncBusy {
+				components.Spinner(c, components.SpinnerRing).Size(12, 12)
+			} else {
+				ui.Column(c).Width(8).Height(8).Radius(4).Background(tone)
+			}
+			ui.Text(c, status.label).FontSize(13).Bold().TextColor(tone)
+			ui.Spacer(c)
+			u.syncHeroActions(c)
+		})
+		if status.detail != "" {
+			ui.Text(c, status.detail).FontSize(10.5).TextColor(c.Theme().TextMuted)
+		}
+	})
+}
+
+func (u *uiApp) syncHeroActions(c *ui.Context) {
+	switch {
+	case u.syncAuth:
+		if ui.Button(c, u.t("settings.pairing_join")).Clicked() {
+			u.pairMode = "join"
+			u.pairError = ""
+		}
+		if ui.Button(c, u.t("settings.sync_manual")).Clicked() {
+			u.syncManual = !u.syncManual
+		}
+	case u.syncConfigured():
+		if ui.Button(c, u.t("settings.sync_now")).Disabled(u.syncBusy).Clicked() {
+			u.syncNow()
+		}
+		if !u.syncManual && ui.Button(c, u.t("settings.sync_manual")).Clicked() {
+			u.syncManual = true
+		}
+		if ui.Button(c, u.t("settings.sync_disconnect")).Disabled(u.syncBusy).Clicked() {
+			u.disconnectSync()
+		}
+	default:
+		if ui.Button(c, u.t("settings.pairing_join")).Clicked() {
+			u.pairMode = "join"
+			u.pairError = ""
+		}
+		if !u.syncManual && ui.Button(c, u.t("settings.sync_manual")).Clicked() {
+			u.syncManual = true
+		}
+	}
+}
+
+// syncManualGroup is the server URL and token form, shown only on demand.
+func (u *uiApp) syncManualGroup(c *ui.Context) {
+	u.settingsGroup(c, u.t("settings.sync_manual_title"), func() {
 		u.settingsRow(c, u.t("settings.sync_url"), u.t("settings.sync_url_desc"), func() {
 			ui.TextInput(c, &u.syncURLDraft).Width(320).Height(28).Placeholder("https://sync.example.com")
 		})
@@ -435,74 +540,45 @@ func (u *uiApp) settingsSync(c *ui.Context) {
 		row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(8)
 		row.Children(func() {
 			ui.Spacer(c)
+			if u.syncAuth && ui.Button(c, u.t("settings.sync_disconnect")).Clicked() {
+				u.disconnectSync()
+			}
+			if ui.Button(c, u.t("settings.sync_manual_hide")).Clicked() {
+				u.syncManual = false
+			}
 			if ui.Button(c, u.t("settings.sync_save")).Disabled(u.syncBusy).Clicked() {
 				u.saveSyncConfig()
 			}
-			if ui.Button(c, u.t("settings.sync_now")).Disabled(u.syncBusy || !u.syncConfigured()).Clicked() {
-				u.syncNow()
-			}
-			if u.syncConfigured() && !u.syncBusy && ui.Button(c, u.t("settings.sync_disconnect")).Clicked() {
-				u.disconnectSync()
-			}
 		})
-	})
-	u.pairingGroup(c)
-	u.deviceGroup(c)
-	status := u.syncStatusText()
-	tone := c.Theme().TextMuted
-	icon := lucide.Cloud
-	if u.syncError != "" {
-		tone = c.Theme().Danger
-		icon = lucide.CloudOff
-	}
-	card := ui.Row(c).AlignSelf(ui.Stretch).Padding(12, 10).Gap(8).Radius(9).
-		Background(c.Theme().Surface).Border(1, c.Theme().Border)
-	card.Children(func() {
-		if u.syncBusy {
-			components.Spinner(c, components.SpinnerRing).Size(14, 14)
-		} else {
-			components.Icon(c, icon).Size(14, 14).TextColor(tone)
-		}
-		ui.Text(c, status).FontSize(10.5).TextColor(tone)
 	})
 }
 
-// syncFooter is the sidebar's short sync state. Clicking it opens the sync
-// settings, where the server and token live.
-func (u *uiApp) syncFooter(c *ui.Context) {
-	label := u.t("app.local_only")
-	tone := c.Theme().TextMuted
-	dot := c.Theme().TextMuted.Alpha(0.6)
-	switch {
-	case u.syncConfigured() && u.syncBusy:
-		label = u.t("settings.sync_busy")
-		tone = c.Theme().Accent
-		dot = c.Theme().Accent
-	case u.syncConfigured() && u.syncError != "":
-		label = u.t("app.sync_failed")
-		tone = c.Theme().Danger
-		dot = c.Theme().Danger
-	case u.syncConfigured() && u.syncLast.IsZero():
-		label = u.t("app.sync_connected")
-		tone = c.Theme().Accent
-		dot = c.Theme().Accent
-	case u.syncConfigured():
-		label = u.tf("app.synced", u.syncAge(u.syncLast))
-		tone = c.Theme().Accent
-		dot = c.Theme().Accent
+// prepareSyncSection refreshes the drafts and devices when the sync settings
+// open.
+func (u *uiApp) prepareSyncSection() {
+	u.syncDraftLoaded = false
+	u.devicesLoaded = false
+	if u.syncConfigured() {
+		u.loadDevices()
 	}
+}
+
+// syncFooter is the sidebar's short sync state. Clicking it opens the sync
+// settings.
+func (u *uiApp) syncFooter(c *ui.Context) {
+	status := u.syncStatus()
+	tone := u.syncColor(c, status.tone)
 	row := ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Radius(6).Cursor(ui.CursorPointer)
 	row.Children(func() {
-		if u.syncBusy && u.syncConfigured() {
+		if u.syncBusy {
 			components.Spinner(c, components.SpinnerRing).Size(10, 10)
 		} else {
-			ui.Column(c).Width(6).Height(6).Radius(3).Background(dot)
+			ui.Column(c).Width(6).Height(6).Radius(3).Background(tone)
 		}
-		ui.Text(c, label).FontSize(10).TextColor(tone)
+		ui.Text(c, status.label).FontSize(10).TextColor(tone)
 	})
 	row.OnClick(func() {
 		u.settingsSection = "sync"
-		u.syncDraftLoaded = false
 		u.openSettings()
 	})
 }

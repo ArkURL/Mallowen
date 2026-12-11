@@ -60,12 +60,10 @@ func TestSyncSettingsSavesTokenAndSyncs(t *testing.T) {
 	if u.syncLast.IsZero() {
 		t.Fatal("sync did not finish")
 	}
-	pulled, err := store.PullOps(ctx, 0, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pulled.Ops) == 0 {
-		t.Fatal("nothing reached the relay")
+	// The sync pushed the local rows and then uploaded a snapshot, which
+	// compacts the operations behind it.
+	if info, err := store.LatestSnapshot(ctx); err != nil || info.Seq == 0 {
+		t.Fatalf("nothing reached the relay: %+v, %v", info, err)
 	}
 }
 
@@ -89,12 +87,8 @@ func TestScheduleSyncWaitsBeforeSyncing(t *testing.T) {
 	if u.syncLast.IsZero() {
 		t.Fatal("scheduled sync did not run")
 	}
-	pulled, err := store.PullOps(ctx, 0, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(pulled.Ops) == 0 {
-		t.Fatal("scheduled sync pushed nothing")
+	if info, err := store.LatestSnapshot(ctx); err != nil || info.Seq == 0 {
+		t.Fatalf("scheduled sync pushed nothing: %+v, %v", info, err)
 	}
 }
 
@@ -125,6 +119,9 @@ func TestSyncAuthFailureNeedsNewToken(t *testing.T) {
 	u := previewUI(t)
 	u.app.Settings.SyncURL = ts.URL
 	u.syncToken = "wrong-token"
+	if err := u.secrets.Set(syncTokenKey, "wrong-token"); err != nil {
+		t.Fatal(err)
+	}
 
 	u.startSync()
 
@@ -136,6 +133,15 @@ func TestSyncAuthFailureNeedsNewToken(t *testing.T) {
 	}
 	if u.syncRetry != nil {
 		t.Fatal("an authentication failure scheduled a retry")
+	}
+	if u.syncToken != "" {
+		t.Fatalf("rejected token is still in memory: %q", u.syncToken)
+	}
+	if got, _ := u.secrets.Get(syncTokenKey); got != "" {
+		t.Fatalf("rejected token is still stored: %q", got)
+	}
+	if u.syncConfigured() {
+		t.Fatal("sync still reports itself configured")
 	}
 }
 
@@ -196,6 +202,12 @@ func TestPairingSettingsView(t *testing.T) {
 		}
 	}
 
+	u.pairMode = "join"
+	tt.Frame()
+	if !tt.HasText(u.t("settings.pairing_join_hint")) {
+		t.Fatalf("join hint missing: %q", tt.Texts())
+	}
+
 	u.pairMode = "host"
 	u.pairCode = "ABCD2345"
 	u.pairStatus = "claimed"
@@ -219,9 +231,39 @@ func TestSyncSettingsView(t *testing.T) {
 	tt := ui.NewTester(u.settingsView, 980, 700)
 	styleTester(tt)
 	tt.Frame()
-	for _, key := range []string{"settings.sync", "settings.sync_url", "settings.sync_token", "settings.sync_save"} {
+
+	// Disconnected: the state and the two ways to connect.
+	for _, key := range []string{"app.local_only", "settings.sync_off_hint", "settings.pairing_join", "settings.sync_manual"} {
 		if !tt.HasText(u.t(key)) {
-			t.Fatalf("sync settings missing %q: %q", key, tt.Texts())
+			t.Fatalf("disconnected sync settings missing %q: %q", key, tt.Texts())
 		}
+	}
+
+	// The server form is one click away.
+	u.syncManual = true
+	tt.Frame()
+	for _, key := range []string{"settings.sync_url", "settings.sync_token", "settings.sync_save", "settings.sync_manual_hide"} {
+		if !tt.HasText(u.t(key)) {
+			t.Fatalf("manual sync settings missing %q: %q", key, tt.Texts())
+		}
+	}
+
+	// Connected: sync actions and pairing live on one screen.
+	u.syncManual = false
+	u.app.Settings.SyncURL = "https://sync.example.com"
+	u.syncToken = "token"
+	tt.Frame()
+	for _, key := range []string{"settings.sync_now", "settings.sync_disconnect", "settings.pairing_show"} {
+		if !tt.HasText(u.t(key)) {
+			t.Fatalf("connected sync settings missing %q: %q", key, tt.Texts())
+		}
+	}
+
+	// A removed device asks to pair again.
+	u.syncToken = ""
+	u.syncAuth = true
+	tt.Frame()
+	if !tt.HasText(u.t("settings.sync_revoked_hint")) {
+		t.Fatalf("revoked hint missing: %q", tt.Texts())
 	}
 }

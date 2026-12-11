@@ -11,10 +11,10 @@ import (
 
 // SyncResult counts what one sync pass exchanged.
 type SyncResult struct {
-	Pushed       int
-	Pulled       int
-	Rejected     int
-	Bootstrapped bool
+	Pushed   int
+	Pulled   int
+	Rejected int
+	Adopted  bool
 }
 
 // SyncOnce exchanges operations and reloads the visible data when a pull
@@ -25,7 +25,7 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 	if err != nil {
 		return result, err
 	}
-	if result.Pulled > 0 || result.Bootstrapped {
+	if result.Pulled > 0 || result.Adopted {
 		if err := a.Reload(ctx); err != nil {
 			return result, err
 		}
@@ -41,11 +41,11 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 // the exchange is done.
 func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResult, error) {
 	var result SyncResult
-	bootstrapped, err := a.bootstrapSnapshot(ctx, client)
+	adopted, err := a.bootstrapSnapshot(ctx, client)
 	if err != nil {
 		return result, err
 	}
-	result.Bootstrapped = bootstrapped
+	result.Adopted = adopted
 	for {
 		pending, err := a.store.PendingOps(ctx, 200)
 		if err != nil {
@@ -84,10 +84,23 @@ func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResu
 	if err != nil {
 		return result, err
 	}
+	// A snapshot can replace the tail this device would have pulled when
+	// another device compacted the log. Allow a few rounds under churn.
+	recoveries := 0
 	for {
 		previous := cursor
 		pulled, err := client.PullOps(ctx, cursor, 500)
 		if err != nil {
+			if isSnapshotRequired(err) && recoveries < 3 {
+				recoveries++
+				seq, adoptErr := a.adoptSnapshot(ctx, client)
+				if adoptErr != nil {
+					return result, adoptErr
+				}
+				result.Adopted = true
+				cursor = seq
+				continue
+			}
 			return result, err
 		}
 		if len(pulled.Ops) > 0 {
@@ -131,11 +144,20 @@ func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
 	if err != nil {
 		return err
 	}
+	referenced := make([]string, 0, len(list))
 	for _, meta := range list {
 		if meta.Sha256 == "" {
 			continue
 		}
+		referenced = append(referenced, meta.Sha256)
 		if a.attachments.Has(meta.Sha256) {
+			present, err := client.HasBlob(ctx, meta.Sha256)
+			if err != nil {
+				return err
+			}
+			if present {
+				continue
+			}
 			_, data, err := a.attachments.Get(ctx, meta.ID)
 			if err != nil {
 				return fmt.Errorf("read attachment %s: %w", meta.ID, err)
@@ -161,5 +183,6 @@ func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
 			return err
 		}
 	}
-	return nil
+	// Tell the relay what this device still holds so it can prune the rest.
+	return client.RetainBlobs(ctx, referenced)
 }

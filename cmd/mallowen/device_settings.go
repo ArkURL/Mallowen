@@ -107,6 +107,9 @@ func (u *uiApp) deviceGroup(c *ui.Context) {
 			ui.Text(c, u.devicesError).FontSize(10.5).TextColor(c.Theme().Danger).Padding(13, 0, 13, 8)
 		}
 		if !u.devicesLoaded {
+			if u.devicesBusy {
+				ui.Text(c, u.t("settings.devices_loading")).FontSize(10.5).TextColor(c.Theme().TextMuted).Padding(13, 0, 13, 10)
+			}
 			return
 		}
 		if len(u.devices) == 0 {

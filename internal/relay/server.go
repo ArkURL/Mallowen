@@ -1,15 +1,18 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/syncer"
@@ -18,9 +21,11 @@ import (
 const (
 	// DefaultMaxBlob is the default attachment size limit.
 	DefaultMaxBlob = 25 << 20
-	maxPushOps     = 500
-	maxPushBody    = 8 << 20
-	maxSnapshot    = 64 << 20
+	// DefaultBlobQuota is the default attachment storage per workspace.
+	DefaultBlobQuota = 5 << 30
+	maxPushOps       = 500
+	maxPushBody      = 8 << 20
+	maxSnapshot      = 64 << 20
 )
 
 // Server is the relay's HTTP surface.
@@ -30,6 +35,16 @@ type Server struct {
 	maxBlob int64
 	logger  *log.Logger
 	handler http.Handler
+	// pairLimit bounds pairing claims per address; apiLimit bounds requests
+	// per device.
+	pairLimit *rateLimiter
+	apiLimit  *rateLimiter
+	// blobQuota caps attachment bytes; zero means unlimited. gcGrace is how
+	// long an unreferenced blob survives before it is pruned.
+	blobQuota int64
+	gcGrace   time.Duration
+	gcMu      sync.Mutex
+	lastGC    time.Time
 }
 
 // New builds a server over store, writing blobs under dir. A zero maxBlob
@@ -50,13 +65,27 @@ func New(store *Store, dir string, maxBlob int64, logger *log.Logger) (*Server, 
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
-	s := &Server{store: store, blobs: dir, maxBlob: maxBlob, logger: logger}
+	s := &Server{
+		store: store, blobs: dir, maxBlob: maxBlob, logger: logger,
+		pairLimit: newRateLimiter(0.5, 10),
+		apiLimit:  newRateLimiter(100, 200),
+		blobQuota: DefaultBlobQuota,
+		gcGrace:   7 * 24 * time.Hour,
+	}
 	s.handler = s.routes()
 	return s, nil
 }
 
 // Handler serves the relay API.
 func (s *Server) Handler() http.Handler { return s.handler }
+
+// SetBlobQuota caps the attachment storage of the workspace. Zero means no
+// cap.
+func (s *Server) SetBlobQuota(bytes int64) {
+	if bytes >= 0 {
+		s.blobQuota = bytes
+	}
+}
 
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
@@ -131,6 +160,15 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		since = n
+	}
+	// Operations behind the snapshot were compacted, so a cursor older than
+	// it cannot be served. The device downloads the snapshot instead.
+	if info, err := s.store.LatestSnapshot(r.Context()); err == nil && since < info.Seq {
+		writeError(w, http.StatusGone, "snapshot_required", "operations before the snapshot were compacted")
+		return
+	} else if err != nil && !errors.Is(err, ErrNotFound) {
+		s.fail(w, err)
+		return
 	}
 	limit := 500
 	if v := r.URL.Query().Get("limit"); v != "" {
@@ -248,6 +286,11 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
 	if previous != "" && previous != name {
 		_ = os.Remove(s.snapshotPath(previous))
 	}
+	// The snapshot covers everything up to seq, so the operations below it
+	// are no longer needed. Devices behind it adopt the snapshot.
+	if _, err := s.store.DeleteOpsThrough(r.Context(), seq); err != nil {
+		s.logger.Printf("relay: compact operations through %d: %v", seq, err)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -280,10 +323,19 @@ func (s *Server) writeSnapshot(name string, data []byte) error {
 }
 
 func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticate(w, r); !ok {
+	device, ok := s.authenticate(w, r)
+	if !ok {
 		return
 	}
 	sha := strings.TrimPrefix(r.URL.Path, "/v1/blobs/")
+	if sha == "retain" {
+		if r.Method != http.MethodPost {
+			methodNotAllowed(w, "POST")
+			return
+		}
+		s.retainBlobs(w, r, device)
+		return
+	}
 	if sha == "" || strings.Contains(sha, "/") {
 		writeError(w, http.StatusNotFound, "not_found", "unknown blob")
 		return
@@ -295,10 +347,65 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		s.putBlob(w, r, sha)
-	case http.MethodGet:
+	case http.MethodGet, http.MethodHead:
 		s.getBlob(w, r, sha)
 	default:
-		methodNotAllowed(w, "GET, PUT")
+		methodNotAllowed(w, "GET, HEAD, PUT")
+	}
+}
+
+// retainBlobs records the attachments a device still holds and prunes blobs
+// no device references any more.
+func (s *Server) retainBlobs(w http.ResponseWriter, r *http.Request, device Device) {
+	body := http.MaxBytesReader(w, r.Body, 4<<20)
+	var req syncer.BlobRetain
+	if err := json.NewDecoder(body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
+		return
+	}
+	if len(req.Sha256) > 50000 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "too many attachments in one request")
+		return
+	}
+	for _, sha := range req.Sha256 {
+		if !validBlobSHA(sha) {
+			writeError(w, http.StatusBadRequest, "invalid_request", "blob hash must be 64 lowercase hex characters")
+			return
+		}
+	}
+	if err := s.store.ReplaceBlobRefs(r.Context(), device.ID, req.Sha256); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.maybePruneBlobs(r.Context())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// maybePruneBlobs removes attachments no device references after the grace
+// period, at most once an hour.
+func (s *Server) maybePruneBlobs(ctx context.Context) {
+	s.gcMu.Lock()
+	if !s.lastGC.IsZero() && time.Since(s.lastGC) < time.Hour {
+		s.gcMu.Unlock()
+		return
+	}
+	s.lastGC = time.Now()
+	s.gcMu.Unlock()
+
+	grace := s.gcGrace
+	if grace <= 0 {
+		grace = 7 * 24 * time.Hour
+	}
+	shas, err := s.store.PruneBlobs(ctx, time.Now().Add(-grace).UnixMicro())
+	if err != nil {
+		s.logger.Printf("relay: prune blobs: %v", err)
+		return
+	}
+	for _, sha := range shas {
+		_ = os.Remove(s.blobPath(sha))
+	}
+	if len(shas) > 0 {
+		s.logger.Printf("relay: pruned %d unused blobs", len(shas))
 	}
 }
 
@@ -321,6 +428,24 @@ func (s *Server) putBlob(w http.ResponseWriter, r *http.Request, sha string) {
 	if got := blobHash(data); got != sha {
 		writeError(w, http.StatusBadRequest, "blob_hash_mismatch", "blob does not match its hash")
 		return
+	}
+	if s.blobQuota > 0 {
+		_, statErr := os.Stat(s.blobPath(sha))
+		switch {
+		case os.IsNotExist(statErr):
+			used, err := s.store.BlobBytes(r.Context())
+			if err != nil {
+				s.fail(w, err)
+				return
+			}
+			if used+int64(len(data)) > s.blobQuota {
+				writeError(w, http.StatusRequestEntityTooLarge, "quota_exceeded", "attachment storage is full")
+				return
+			}
+		case statErr != nil:
+			s.fail(w, statErr)
+			return
+		}
 	}
 	created, err := s.storeBlob(sha, data)
 	if err != nil {
@@ -470,6 +595,10 @@ func (s *Server) createPairing(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) claimPairing(w http.ResponseWriter, r *http.Request, code string) {
+	if !s.pairLimit.allow(clientKey(r)) {
+		rateLimited(w)
+		return
+	}
 	var req syncer.PairingClaim
 	if !decodeJSON(w, r, &req) {
 		return
@@ -527,6 +656,10 @@ func (s *Server) confirmPairing(w http.ResponseWriter, r *http.Request, id strin
 }
 
 func (s *Server) completePairing(w http.ResponseWriter, r *http.Request) {
+	if !s.pairLimit.allow(clientKey(r)) {
+		rateLimited(w)
+		return
+	}
 	token := pairingToken(r)
 	if token == "" {
 		w.Header().Set("WWW-Authenticate", "Pairing")
@@ -640,7 +773,26 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (Device, b
 		}
 		return Device{}, false
 	}
+	if !s.apiLimit.allow(device.ID) {
+		rateLimited(w)
+		return Device{}, false
+	}
 	return device, true
+}
+
+// rateLimited answers 429 with a short retry hint.
+func rateLimited(w http.ResponseWriter) {
+	w.Header().Set("Retry-After", "1")
+	writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests")
+}
+
+// clientKey is the address a pairing attempt came from.
+func clientKey(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {

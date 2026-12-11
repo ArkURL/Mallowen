@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -145,6 +146,27 @@ func (c *Client) PutSnapshot(ctx context.Context, seq int64, data []byte) error 
 		return err
 	}
 	return resp.Body.Close()
+}
+
+// HasBlob reports whether the relay already holds an attachment, so a
+// device does not upload bytes it sent before.
+func (c *Client) HasBlob(ctx context.Context, sha string) (bool, error) {
+	resp, err := c.do(ctx, http.MethodHead, "/v1/blobs/"+url.PathEscape(sha), nil, "")
+	if err != nil {
+		var api *APIError
+		if errors.As(err, &api) && api.StatusCode == http.StatusNotFound {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, resp.Body.Close()
+}
+
+// RetainBlobs tells the relay which attachments this device still holds.
+// Blobs no device lists are pruned after the relay's grace period.
+func (c *Client) RetainBlobs(ctx context.Context, shas []string) error {
+	body := BlobRetain{Sha256: shas}
+	return c.doJSON(ctx, http.MethodPost, "/v1/blobs/retain", body, nil)
 }
 
 // PutBlob uploads an attachment by its content hash.

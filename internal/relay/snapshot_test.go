@@ -12,7 +12,7 @@ import (
 
 func TestSnapshotRoundTrip(t *testing.T) {
 	ctx := context.Background()
-	_, _, ts, dir := newTestRelay(t, 0)
+	store, _, ts, dir := newTestRelay(t, 0)
 	client := testClient(t, ts.URL, "test-token")
 
 	if _, err := client.SnapshotSeq(ctx); !apiStatus(err, 404) {
@@ -23,37 +23,57 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		t.Fatalf("ahead snapshot error = %v", err)
 	}
 
-	if _, err := client.PushOps(ctx, []domain.Op{todoOp("a", "1000.0.mac"), todoOp("b", "1000.1.mac")}); err != nil {
+	ops := make([]domain.Op, 0, 5)
+	for i := 0; i < 5; i++ {
+		ops = append(ops, todoOp(string(rune('a'+i)), "1000."+string(rune('0'+i))+".mac"))
+	}
+	if _, err := client.PushOps(ctx, ops); err != nil {
 		t.Fatal(err)
 	}
 	want := []byte("gzipped rows")
-	if err := client.PutSnapshot(ctx, 2, want); err != nil {
+	if err := client.PutSnapshot(ctx, 3, want); err != nil {
 		t.Fatal(err)
 	}
 	seq, err := client.SnapshotSeq(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seq != 2 {
+	if seq != 3 {
 		t.Fatalf("snapshot seq = %d", seq)
 	}
 	got, err := client.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Seq != 2 || !bytes.Equal(got.Data, want) {
+	if got.Seq != 3 || !bytes.Equal(got.Data, want) {
 		t.Fatalf("snapshot = %d %q", got.Seq, got.Data)
 	}
 
+	// The covered operations are compacted, so an older cursor needs the
+	// snapshot instead of a replay.
+	if _, err := client.PullOps(ctx, 0, 100); !apiCode(err, 410, "snapshot_required") {
+		t.Fatalf("pull before the snapshot error = %v", err)
+	}
+	pulled, err := client.PullOps(ctx, 3, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pulled.Ops) != 2 || pulled.Next != 5 {
+		t.Fatalf("tail = %d ops, next %d", len(pulled.Ops), pulled.Next)
+	}
+	if max, err := store.MaxOpSeq(ctx); err != nil || max != 5 {
+		t.Fatalf("newest operation = %d, %v", max, err)
+	}
+
 	// An older upload cannot roll the workspace back.
-	if err := client.PutSnapshot(ctx, 1, []byte("old rows")); !apiCode(err, 409, "snapshot_stale") {
+	if err := client.PutSnapshot(ctx, 2, []byte("old rows")); !apiCode(err, 409, "snapshot_stale") {
 		t.Fatalf("stale snapshot error = %v", err)
 	}
 	again, err := client.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Seq != 2 || !bytes.Equal(again.Data, want) {
+	if again.Seq != 3 || !bytes.Equal(again.Data, want) {
 		t.Fatalf("snapshot after a stale upload = %d %q", again.Seq, again.Data)
 	}
 	// Only the newest file is kept.

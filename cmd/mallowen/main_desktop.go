@@ -67,6 +67,7 @@ type uiApp struct {
 	syncGen          int
 	syncFailures     int
 	syncAuth         bool
+	syncManual       bool
 	syncDelay        time.Duration
 	syncPoll         time.Duration
 	pairMode         string

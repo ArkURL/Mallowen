@@ -17,12 +17,13 @@ import (
 const (
 	// snapshotVersion is the sync snapshot layout this build reads and writes.
 	snapshotVersion = 1
-	// snapshotEvery is how many operations may pile up after the relay's
-	// snapshot before this device writes a new one.
-	snapshotEvery = 2000
 	// maxSnapshotBytes caps the decompressed snapshot a device will read.
 	maxSnapshotBytes = 256 << 20
 )
+
+// snapshotInterval is how many operations may pile up after the relay's
+// snapshot before this device writes a new one. Tests lower it.
+var snapshotInterval int64 = 2000
 
 // snapshotPayload is the row set a sync snapshot carries. Attachment bytes
 // stay out of it; they travel through the blob endpoints.
@@ -97,10 +98,35 @@ func (a *App) localEmpty(ctx context.Context) (bool, error) {
 	return len(todos) == 0, nil
 }
 
+// applySnapshot replaces the local rows with a downloaded snapshot and sets
+// the cursor, so the next pull starts after it. The rows are adopted as they
+// are: the device keeps no operations for them, since the relay already has
+// that history.
+func (a *App) applySnapshot(ctx context.Context, snap syncer.Snapshot) error {
+	p, err := decodeSnapshot(snap.Data, snap.Seq)
+	if err != nil {
+		return err
+	}
+	rows := dataSnapshot{
+		Projects: p.Projects, Todos: p.Todos, Comments: p.Comments,
+		Reminders: p.Reminders, Attachments: p.Attachments,
+	}
+	if err := validateRows(rows); err != nil {
+		return err
+	}
+	if err := a.store.ReplaceAll(ctx, rows.Projects, rows.Todos, rows.Comments, rows.Reminders, rows.Attachments); err != nil {
+		return err
+	}
+	if err := a.store.SetSyncCursor(ctx, snap.Seq); err != nil {
+		return err
+	}
+	a.SelectedTodo = ""
+	return nil
+}
+
 // bootstrapSnapshot replaces an empty database with the relay's snapshot, so
 // a new device does not replay the whole operation log. It reports whether
-// it replaced anything. The rows are adopted as they are: the device keeps
-// no operations for them, since the relay already has that history.
+// it replaced anything.
 func (a *App) bootstrapSnapshot(ctx context.Context, client *syncer.Client) (bool, error) {
 	cursor, err := a.store.SyncCursor(ctx)
 	if err != nil || cursor != 0 {
@@ -119,25 +145,24 @@ func (a *App) bootstrapSnapshot(ctx context.Context, client *syncer.Client) (boo
 	}
 	// A snapshot is only an optimization: when it cannot be read, fall back
 	// to replaying the operation log instead of blocking the device.
-	p, err := decodeSnapshot(snap.Data, snap.Seq)
-	if err != nil {
+	if err := a.applySnapshot(ctx, snap); err != nil {
 		return false, nil
 	}
-	rows := dataSnapshot{
-		Projects: p.Projects, Todos: p.Todos, Comments: p.Comments,
-		Reminders: p.Reminders, Attachments: p.Attachments,
-	}
-	if err := validateRows(rows); err != nil {
-		return false, nil
-	}
-	if err := a.store.ReplaceAll(ctx, rows.Projects, rows.Todos, rows.Comments, rows.Reminders, rows.Attachments); err != nil {
-		return false, err
-	}
-	if err := a.store.SetSyncCursor(ctx, snap.Seq); err != nil {
-		return false, err
-	}
-	a.SelectedTodo = ""
 	return true, nil
+}
+
+// adoptSnapshot replaces the local rows after the relay compacted operations
+// this device had not pulled. Any local changes were pushed before the pull,
+// so the following pull replays them over the snapshot.
+func (a *App) adoptSnapshot(ctx context.Context, client *syncer.Client) (int64, error) {
+	snap, err := client.Snapshot(ctx)
+	if err != nil {
+		return 0, err
+	}
+	if err := a.applySnapshot(ctx, snap); err != nil {
+		return 0, err
+	}
+	return snap.Seq, nil
 }
 
 // uploadSnapshot sends this device's rows when the relay has no snapshot or
@@ -155,7 +180,7 @@ func (a *App) uploadSnapshot(ctx context.Context, client *syncer.Client) error {
 		}
 		last = 0
 	}
-	if last > 0 && cursor-last < snapshotEvery {
+	if last > 0 && cursor-last < snapshotInterval {
 		return nil
 	}
 	rows, err := loadSnapshot(ctx, a.store)
@@ -176,4 +201,9 @@ func (a *App) uploadSnapshot(ctx context.Context, client *syncer.Client) error {
 func isMissing(err error) bool {
 	var api *syncer.APIError
 	return errors.As(err, &api) && api.StatusCode == http.StatusNotFound
+}
+
+func isSnapshotRequired(err error) bool {
+	var api *syncer.APIError
+	return errors.As(err, &api) && api.StatusCode == http.StatusGone
 }

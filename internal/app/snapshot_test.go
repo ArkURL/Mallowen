@@ -70,12 +70,12 @@ func TestSyncBootstrapsFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	maxSeq, err := store.MaxOpSeq(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if seq == 0 {
+		t.Fatal("the first sync uploaded no snapshot")
 	}
-	if seq == 0 || seq != maxSeq {
-		t.Fatalf("snapshot seq = %d, operations = %d", seq, maxSeq)
+	// Operations the snapshot covers are compacted on the relay.
+	if max, err := store.MaxOpSeq(ctx); err != nil || max != 0 {
+		t.Fatalf("operations after compaction = %d, %v", max, err)
 	}
 
 	b := newTestApp(t)
@@ -83,7 +83,7 @@ func TestSyncBootstrapsFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.Bootstrapped {
+	if !result.Adopted {
 		t.Fatal("the empty device did not bootstrap")
 	}
 	if result.Pushed != 0 {
@@ -104,8 +104,8 @@ func TestSyncBootstrapsFromSnapshot(t *testing.T) {
 	if cursor, err := b.store.SyncCursor(ctx); err != nil || cursor != seq {
 		t.Fatalf("cursor after bootstrap = %d, %v", cursor, err)
 	}
-	if after, err := store.MaxOpSeq(ctx); err != nil || after != maxSeq {
-		t.Fatalf("relay operations after bootstrap = %d, %v, want %d", after, err, maxSeq)
+	if after, err := store.MaxOpSeq(ctx); err != nil || after != 0 {
+		t.Fatalf("relay operations after bootstrap = %d, %v, want 0", after, err)
 	}
 
 	// A second pass finds the snapshot and its own cursor in step.
@@ -113,24 +113,21 @@ func TestSyncBootstrapsFromSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again.Bootstrapped || again.Pushed != 0 || again.Pulled != 0 {
+	if again.Adopted || again.Pushed != 0 || again.Pulled != 0 {
 		t.Fatalf("second sync = %+v", again)
 	}
 }
 
-func TestSyncKeepsLocalDataInsteadOfBootstrapping(t *testing.T) {
+func TestSyncPushesLocalWorkBeforeAdopting(t *testing.T) {
 	ctx := context.Background()
 	store, client := newSnapshotRelay(t)
 
 	a := newTestApp(t)
-	if _, err := a.AddTodo(ctx, "from A", ""); err != nil {
+	remote, err := a.AddTodo(ctx, "from A", "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := a.SyncOnce(ctx, client); err != nil {
-		t.Fatal(err)
-	}
-	before, err := store.MaxOpSeq(ctx)
-	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -143,18 +140,85 @@ func TestSyncKeepsLocalDataInsteadOfBootstrapping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Bootstrapped {
-		t.Fatal("a device with local work adopted the snapshot")
+	// The device had work of its own, so it pushed that first and only then
+	// adopted the snapshot to reach the compacted tail.
+	if !result.Adopted {
+		t.Fatal("the device never adopted the snapshot")
 	}
-	if got := allTodo(b, local); got == nil || got.Title != "from B" {
-		t.Fatalf("local todo after sync = %+v", got)
+	if result.Pushed == 0 {
+		t.Fatal("local work was not pushed")
 	}
-	after, err := store.MaxOpSeq(ctx)
+	for _, id := range []string{local, remote} {
+		if got := allTodo(b, id); got == nil {
+			t.Fatalf("todo %s is missing after sync", id)
+		}
+	}
+	if after, err := store.MaxOpSeq(ctx); err != nil || after == 0 {
+		t.Fatalf("local work never reached the relay: %d, %v", after, err)
+	}
+}
+
+func TestSyncRecoversFromCompactedLog(t *testing.T) {
+	old := snapshotInterval
+	snapshotInterval = 1
+	defer func() { snapshotInterval = old }()
+
+	ctx := context.Background()
+	_, client := newSnapshotRelay(t)
+
+	a := newTestApp(t)
+	if _, err := a.AddTodo(ctx, "first from A", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncOnce(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+
+	b := newTestApp(t)
+	if _, err := b.SyncOnce(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	offline, err := b.AddTodo(ctx, "offline on B", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after <= before {
-		t.Fatalf("local work never reached the relay: %d -> %d", before, after)
+
+	// A writes again and uploads a snapshot past B's cursor, which compacts
+	// the operations B has not pulled.
+	if _, err := a.AddTodo(ctx, "second from A", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncOnce(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	snapSeq, err := client.SnapshotSeq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor, err := b.store.SyncCursor(ctx); err != nil || cursor >= snapSeq {
+		t.Fatalf("B cursor = %d, snapshot = %d, %v", cursor, snapSeq, err)
+	}
+
+	result, err := b.SyncOnce(ctx, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Adopted {
+		t.Fatal("B did not recover from the compacted log")
+	}
+	for _, title := range []string{"first from A", "second from A", "offline on B"} {
+		found := false
+		for _, todo := range b.AllTodos {
+			if todo.Title == title {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("todo %q is missing after recovery: %+v", title, b.AllTodos)
+		}
+	}
+	if got := allTodo(b, offline); got == nil || got.Title != "offline on B" {
+		t.Fatalf("offline todo = %+v", got)
 	}
 }
 

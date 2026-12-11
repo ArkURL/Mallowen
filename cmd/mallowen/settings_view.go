@@ -18,6 +18,9 @@ import (
 )
 
 func (u *uiApp) openSettings() {
+	if u.settingsSection == "sync" {
+		u.prepareSyncSection()
+	}
 	if u.settingsWin != nil {
 		u.settingsWin.Show()
 		return
@@ -166,7 +169,12 @@ func (u *uiApp) settingsNav(c *ui.Context, section string, icon func() *ui.SVG, 
 			ui.Text(c, label).FontSize(12)
 		}
 	})
-	row.OnClick(func() { u.settingsSection = section })
+	row.OnClick(func() {
+		u.settingsSection = section
+		if section == "sync" {
+			u.prepareSyncSection()
+		}
+	})
 }
 
 func (u *uiApp) settingsHeader(c *ui.Context, title string) {

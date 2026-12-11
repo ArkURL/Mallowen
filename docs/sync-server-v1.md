@@ -152,6 +152,9 @@ Response 200:
 - has_more is true when more ops exist after next.
 - limit defaults to 500 and is capped at 500.
 - An empty response is valid.
+- If since is older than the stored snapshot, the covered operations were
+  compacted and the response is 410 snapshot_required. The client downloads
+  the snapshot and pulls again from its sequence.
 
 ### 5.3 Snapshot endpoints
 
@@ -176,6 +179,8 @@ PUT /v1/snapshot
 - Bodies over 64 MiB return 413 payload_too_large.
 - 204 on success. One snapshot is kept per workspace; the file it replaces
   is deleted.
+- The operations the snapshot covers are deleted, so the snapshot is the
+  only way to reach that state afterwards. Devices behind it get 410.
 
 GET /v1/snapshot, HEAD /v1/snapshot
 
@@ -203,12 +208,27 @@ PUT /v1/blobs/{sha256}
 - Idempotent: uploading the same bytes again returns 204.
 - First successful upload returns 201.
 - Maximum blob size is configured by the server; default 25 MiB. Larger bodies return 413.
+- Attachment storage is capped per workspace; default 5 GiB. A new blob that
+  would exceed it returns 413 quota_exceeded. Re-uploading a stored blob is
+  always accepted.
 
-GET /v1/blobs/{sha256}
+GET /v1/blobs/{sha256}, HEAD /v1/blobs/{sha256}
 
-- Returns raw bytes with Content-Type application/octet-stream.
+- Returns raw bytes with Content-Type application/octet-stream; HEAD returns
+  only the headers.
 - Unknown hashes return 404 not_found.
+- The client checks HEAD before uploading, so it does not resend bytes the
+  relay already holds.
 - The client caches by hash and shows a placeholder for a missing blob instead of failing the comment.
+
+POST /v1/blobs/retain
+
+    { "sha256": ["...", "..."] }
+
+- Replaces the set of attachments this device still holds.
+- Blobs no device lists are pruned after a grace period (7 days) together
+  with their metadata.
+- Revoking a device drops its set.
 
 ## 6. Pairing and devices
 
@@ -352,16 +372,25 @@ The server needs at least:
        device_id, entity, entity_id, field, value, hlc, created_at)
     snapshot(id, workspace_id, seq, blob_path, created_at)
     blob(sha256 PRIMARY KEY, bytes, created_at)
+    blob_ref(device_id, sha256, updated_at)
 
-The server validates shape and ownership, not todo semantics.
+The server validates shape and ownership, not todo semantics. The reference
+set is the only attachment knowledge it keeps, so pruning needs no operation
+parsing and survives E2EE.
 
 ## 8. Ordering, idempotency and retention
 
 - Sequence assignment and op insertion happen in one database transaction.
 - op_id is unique per workspace. A repeated push returns the existing sequence.
 - The server never rewrites an op.
-- v1 retains all ops. Future compaction may discard ops covered by a snapshot; if a client's cursor is older than the retained range, return 410 snapshot_required.
-- A client receiving 410 must download a snapshot, replace its local synced state, set its cursor, and then pull.
+- A snapshot upload deletes the ops it covers. A pull with an older cursor
+  returns 410 snapshot_required.
+- A client receiving 410 must first push its pending local ops, then download
+  the snapshot, replace its local rows, set its cursor, and pull the tail. The
+  pushed ops are replayed over the snapshot, so local work is not lost.
+- Unreferenced attachments are pruned after the grace period; see 5.4.
+- Pairing claims are limited per address and authenticated requests per
+  device. Over-limit requests return 429 rate_limited with Retry-After.
 - The client never pushes an op with remote=true. The server rejects such pushes as invalid_op if they arrive.
 
 ## 9. Client sync loop
@@ -375,9 +404,14 @@ The server validates shape and ownership, not todo semantics.
        - Stop on rejected ops or transport errors so they can be inspected.
     2. Read the local sync cursor.
     3. Pull ops with since=cursor, limit=500.
+       - On 410, download the snapshot, replace the rows, set the cursor to its
+         sequence and pull again. Local ops were already pushed, so the tail
+         restores them.
     4. Apply each batch with field-clock LWW, then advance the cursor to next.
     5. Repeat while has_more is true.
-    6. Reload the visible view once after a pull changes data.
+    6. Upload missing attachments, download missing ones, then POST the
+       attachment hashes this device holds.
+    7. Reload the visible view once after a pull or snapshot changes data.
 
 Error policy is the caller's, not the loop's: on 401 stop and require
 re-pairing, on 410 download a snapshot and set the cursor, on 429 back off.

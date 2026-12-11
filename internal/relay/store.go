@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ type Device struct {
 type Store struct {
 	db        *mysqlite.DB
 	workspace string
+	path      string
 }
 
 var schema = []string{
@@ -45,6 +47,8 @@ var schema = []string{
 	"CREATE TABLE IF NOT EXISTS op (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, op_id TEXT NOT NULL, device_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, hlc TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(workspace_id, op_id))",
 	"CREATE INDEX IF NOT EXISTS op_workspace_seq ON op(workspace_id, seq)",
 	"CREATE TABLE IF NOT EXISTS blob (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+	"CREATE TABLE IF NOT EXISTS blob_ref (device_id TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(device_id, sha256))",
+	"CREATE INDEX IF NOT EXISTS blob_ref_sha ON blob_ref(sha256)",
 	"CREATE TABLE IF NOT EXISTS snapshot (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, blob_path TEXT NOT NULL, created_at INTEGER NOT NULL)",
 	"CREATE TABLE IF NOT EXISTS pairing (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, code_hash BLOB NOT NULL UNIQUE, initiator_device TEXT NOT NULL, initiator_public_key TEXT NOT NULL DEFAULT '', claimer_name TEXT NOT NULL DEFAULT '', claimer_platform TEXT NOT NULL DEFAULT '', claimer_public_key TEXT NOT NULL DEFAULT '', claim_token_hash BLOB, status TEXT NOT NULL, key_envelope TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0)",
 	"CREATE INDEX IF NOT EXISTS pairing_code ON pairing(code_hash)",
@@ -58,7 +62,7 @@ func OpenStore(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db}
+	s := &Store{db: db, path: path}
 	for _, stmt := range schema {
 		if _, err := db.Execute(ctx, stmt); err != nil {
 			_ = db.Close()
@@ -84,6 +88,27 @@ func OpenStore(ctx context.Context, path string) (*Store, error) {
 
 // WorkspaceID is the workspace every device and operation belongs to.
 func (s *Store) WorkspaceID() string { return s.workspace }
+
+// BackupTo writes a copy of the database to path. It checkpoints the
+// write-ahead log first, so the copy holds every committed write; writes that
+// arrive during the copy stay in the log and are not part of this snapshot.
+func (s *Store) BackupTo(ctx context.Context, path string) error {
+	if s.path == "" || s.path == ":memory:" {
+		return errors.New("relay: cannot back up an in-memory database")
+	}
+	if _, err := s.db.Execute(ctx, "PRAGMA wal_checkpoint(TRUNCATE)"); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
 
 // Close closes the database.
 func (s *Store) Close() error { return s.db.Close() }
@@ -153,7 +178,13 @@ func (s *Store) RevokeDevice(ctx context.Context, id string) error {
 	if id == "" {
 		return errors.New("relay: empty device id")
 	}
-	_, err := s.db.Execute(ctx, "UPDATE device SET revoked_at = ? WHERE id = ? AND revoked_at = 0", time.Now().UnixMicro(), id)
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{
+		{SQL: "UPDATE device SET revoked_at = ? WHERE id = ? AND revoked_at = 0", Args: []any{now, id}},
+		// A revoked device stops holding attachments for the workspace.
+		{SQL: "DELETE FROM blob_ref WHERE device_id = ?", Args: []any{id}},
+	}
+	_, err := s.db.Transaction(ctx, stmts)
 	return err
 }
 
@@ -258,6 +289,17 @@ func (s *Store) LatestSnapshot(ctx context.Context) (SnapshotInfo, error) {
 	}, nil
 }
 
+// DeleteOpsThrough removes the operations a snapshot covers. It returns how
+// many were removed. A device that has not pulled past the snapshot must
+// adopt it instead.
+func (s *Store) DeleteOpsThrough(ctx context.Context, seq int64) (int64, error) {
+	res, err := s.db.Execute(ctx, "DELETE FROM op WHERE workspace_id = ? AND seq <= ?", s.workspace, seq)
+	if err != nil {
+		return 0, err
+	}
+	return res.Changes, nil
+}
+
 // SaveSnapshot records a snapshot file and returns the file it replaced.
 // An upload older than the stored snapshot is refused so a device that has
 // been offline cannot roll the workspace's snapshot back.
@@ -292,6 +334,64 @@ func (s *Store) RecordBlob(ctx context.Context, sha string, size int64) error {
 		"INSERT INTO blob(sha256, bytes, created_at) VALUES(?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
 		sha, size, time.Now().UnixMicro())
 	return err
+}
+
+// BlobBytes is the attachment storage this workspace uses.
+func (s *Store) BlobBytes(ctx context.Context) (int64, error) {
+	rows, err := s.db.Query(ctx, "SELECT COALESCE(SUM(bytes), 0) FROM blob")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt(rows.Values[0][0]), nil
+}
+
+// ReplaceBlobRefs records the attachments a device still holds, replacing
+// its previous set. It is how the relay learns which blobs are in use
+// without reading todo semantics.
+func (s *Store) ReplaceBlobRefs(ctx context.Context, deviceID string, shas []string) error {
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{SQL: "DELETE FROM blob_ref WHERE device_id = ?", Args: []any{deviceID}}}
+	seen := make(map[string]bool, len(shas))
+	for _, sha := range shas {
+		if sha == "" || seen[sha] {
+			continue
+		}
+		seen[sha] = true
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "INSERT INTO blob_ref(device_id, sha256, updated_at) VALUES(?, ?, ?) ON CONFLICT(device_id, sha256) DO UPDATE SET updated_at = excluded.updated_at",
+			Args: []any{deviceID, sha, now},
+		})
+	}
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// PruneBlobs deletes the attachment metadata of blobs created before
+// olderThan that no device references, and returns their hashes so the
+// caller can remove the files.
+func (s *Store) PruneBlobs(ctx context.Context, olderThan int64) ([]string, error) {
+	rows, err := s.db.Query(ctx,
+		"SELECT sha256 FROM blob WHERE created_at < ? AND NOT EXISTS (SELECT 1 FROM blob_ref WHERE blob_ref.sha256 = blob.sha256)",
+		olderThan)
+	if err != nil {
+		return nil, err
+	}
+	shas := make([]string, 0, len(rows.Values))
+	stmts := make([]mysqlite.Statement, 0, len(rows.Values))
+	for _, r := range rows.Values {
+		sha := asString(r[0])
+		shas = append(shas, sha)
+		stmts = append(stmts, mysqlite.Statement{SQL: "DELETE FROM blob WHERE sha256 = ?", Args: []any{sha}})
+	}
+	if len(stmts) > 0 {
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return nil, err
+		}
+	}
+	return shas, nil
 }
 
 func validateOp(op syncer.Op) error {

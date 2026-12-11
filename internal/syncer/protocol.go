@@ -151,6 +151,12 @@ type DeviceInfo struct {
 	RevokedAt  int64  `json:"revoked_at"`
 }
 
+// BlobRetain lists the attachment hashes a device still holds, so the relay
+// can prune the ones no device uses.
+type BlobRetain struct {
+	Sha256 []string `json:"sha256"`
+}
+
 // DeviceList is the response to GET /v1/devices.
 type DeviceList struct {
 	Devices []DeviceInfo `json:"devices"`
