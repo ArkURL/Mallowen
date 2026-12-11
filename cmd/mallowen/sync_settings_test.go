@@ -164,6 +164,24 @@ func TestDataChangeDetachesSync(t *testing.T) {
 	}
 }
 
+func TestDeviceListLoads(t *testing.T) {
+	_, ts := newSyncRelay(t)
+	u := previewUI(t)
+	u.app.Settings.SyncURL = ts.URL
+	u.syncToken = "token"
+
+	u.loadDevices()
+	if u.devicesError != "" {
+		t.Fatalf("devices error = %s", u.devicesError)
+	}
+	if !u.devicesLoaded || len(u.devices) != 1 {
+		t.Fatalf("devices = %+v, loaded = %v", u.devices, u.devicesLoaded)
+	}
+	if u.devices[0].Name != "test" || u.devices[0].Platform != "macOS" {
+		t.Fatalf("device = %+v", u.devices[0])
+	}
+}
+
 func TestPairingSettingsView(t *testing.T) {
 	u := previewUI(t)
 	u.settingsSection = "sync"

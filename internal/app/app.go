@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -67,7 +68,57 @@ func New(ctx context.Context, store *sqlite.Store, reminderSvc *reminders.Servic
 	if err := a.Reload(ctx); err != nil {
 		return nil, err
 	}
+	if err := a.MergeInboxes(ctx); err != nil {
+		return nil, err
+	}
 	return a, nil
+}
+
+// MergeInboxes folds the extra Inbox projects that devices created before
+// pairing into the oldest one. Every device picks the same winner, so their
+// edits converge after the moves and the deletion sync.
+func (a *App) MergeInboxes(ctx context.Context) error {
+	inboxes := make([]domain.Project, 0, 2)
+	for _, p := range a.Projects {
+		if isInboxName(p.Name) {
+			inboxes = append(inboxes, p)
+		}
+	}
+	if len(inboxes) < 2 {
+		return nil
+	}
+	sort.Slice(inboxes, func(i, j int) bool {
+		if inboxes[i].CreatedAt != inboxes[j].CreatedAt {
+			return inboxes[i].CreatedAt < inboxes[j].CreatedAt
+		}
+		return inboxes[i].ID < inboxes[j].ID
+	})
+	winner := inboxes[0]
+	s := a.Settings
+	settingsChanged := false
+	for _, p := range inboxes[1:] {
+		if err := a.store.DeleteProject(ctx, p.ID, winner.ID); err != nil {
+			return err
+		}
+		if s.DefaultProject == p.ID {
+			s.DefaultProject = ""
+			settingsChanged = true
+		}
+		if _, ok := s.ProjectColors[p.ID]; ok {
+			delete(s.ProjectColors, p.ID)
+			settingsChanged = true
+		}
+		if a.SelectedProject == p.ID {
+			a.SelectedProject = winner.ID
+		}
+	}
+	if settingsChanged {
+		if err := a.store.SetMeta(ctx, "settings", s.JSON()); err != nil {
+			return err
+		}
+		a.Settings = s
+	}
+	return a.Reload(ctx)
 }
 
 // EnsureInbox makes sure the app always has a project to put todos in.

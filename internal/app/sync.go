@@ -28,6 +28,9 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 		if err := a.Reload(ctx); err != nil {
 			return result, err
 		}
+		if err := a.MergeInboxes(ctx); err != nil {
+			return result, err
+		}
 	}
 	return result, nil
 }

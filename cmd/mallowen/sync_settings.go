@@ -180,7 +180,10 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 		u.syncLast = time.Now()
 		_ = u.app.SetSyncedAt(context.Background(), u.syncLast)
 		if result.Pulled > 0 {
-			if err := u.app.Reload(context.Background()); err != nil {
+			ctx := context.Background()
+			if err := u.app.Reload(ctx); err != nil {
+				u.syncError = err.Error()
+			} else if err := u.app.MergeInboxes(ctx); err != nil {
 				u.syncError = err.Error()
 			}
 		}
@@ -327,6 +330,9 @@ func (u *uiApp) saveSyncConfig() {
 	u.syncError = ""
 	u.syncAuth = false
 	u.syncFailures = 0
+	u.devices = nil
+	u.devicesLoaded = false
+	u.devicesError = ""
 	if u.syncRetry != nil {
 		u.syncRetry.Stop()
 		u.syncRetry = nil
@@ -365,6 +371,9 @@ func (u *uiApp) disconnectSync() {
 	u.app.Settings.SyncURL = ""
 	u.syncURLDraft = ""
 	u.syncDraftLoaded = false
+	u.devices = nil
+	u.devicesLoaded = false
+	u.devicesError = ""
 	_ = u.app.SetSyncedAt(context.Background(), time.Time{})
 	u.saveSettings()
 }
@@ -398,6 +407,9 @@ func (u *uiApp) detachSyncAfterDataChange() {
 	u.syncDraftLoaded = false
 	u.app.Settings.SyncURL = ""
 	u.syncURLDraft = ""
+	u.devices = nil
+	u.devicesLoaded = false
+	u.devicesError = ""
 	_ = u.app.SetSyncedAt(context.Background(), time.Time{})
 	u.app.Status = "status.sync_detached"
 	u.saveSettings()
@@ -435,6 +447,7 @@ func (u *uiApp) settingsSync(c *ui.Context) {
 		})
 	})
 	u.pairingGroup(c)
+	u.deviceGroup(c)
 	status := u.syncStatusText()
 	tone := c.Theme().TextMuted
 	icon := lucide.Cloud

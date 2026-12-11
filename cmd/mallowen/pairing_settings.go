@@ -180,6 +180,7 @@ func (u *uiApp) applyHostStatus(gen int, client *syncer.Client, status syncer.Pa
 		u.pollPairingHost(gen, client, u.pairID)
 	case "completed":
 		u.pairBusy = false
+		u.devicesLoaded = false
 	case "expired":
 		u.pairError = u.t("settings.pairing_expired")
 	case "cancelled":
@@ -322,6 +323,7 @@ func (u *uiApp) pollPairingJoin(gen int, client *syncer.Client, id, claimToken s
 				u.syncError = ""
 				u.saveSettings()
 				u.pairStatus = "completed"
+				u.devicesLoaded = false
 				u.syncNow()
 				return
 			}

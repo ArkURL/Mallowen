@@ -1,0 +1,133 @@
+//go:build darwin || windows || linux
+
+package main
+
+import (
+	"context"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/oneo-me/onevra/source/components"
+
+	"github.com/arkurl/Mallowen/internal/syncer"
+)
+
+type pairedDevice struct {
+	ID         string
+	Name       string
+	Platform   string
+	LastSeenAt int64
+	RevokedAt  int64
+}
+
+func (u *uiApp) loadDevices() {
+	if u.devicesBusy || !u.syncConfigured() {
+		return
+	}
+	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
+	if err != nil {
+		u.devicesError = err.Error()
+		return
+	}
+	u.devicesBusy = true
+	u.devicesError = ""
+	u.pairingGo(func() {
+		list, err := client.Devices(context.Background())
+		u.updateUI(func() {
+			u.devicesBusy = false
+			if err != nil {
+				u.devicesError = err.Error()
+				return
+			}
+			u.devices = make([]pairedDevice, 0, len(list.Devices))
+			for _, d := range list.Devices {
+				u.devices = append(u.devices, pairedDevice{
+					ID: d.ID, Name: d.Name, Platform: d.Platform,
+					LastSeenAt: d.LastSeenAt, RevokedAt: d.RevokedAt,
+				})
+			}
+			u.devicesLoaded = true
+		})
+	})
+}
+
+func (u *uiApp) revokeDevice(device pairedDevice) {
+	if u.devicesBusy {
+		return
+	}
+	if !u.confirmReplace(
+		u.t("settings.devices_revoke_title"),
+		u.tf("settings.devices_revoke_body", device.Name),
+		u.t("settings.devices_revoke_action"),
+	) {
+		return
+	}
+	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
+	if err != nil {
+		u.devicesError = err.Error()
+		return
+	}
+	id := device.ID
+	u.devicesBusy = true
+	u.devicesError = ""
+	u.pairingGo(func() {
+		err := client.RevokeDevice(context.Background(), id)
+		u.updateUI(func() {
+			u.devicesBusy = false
+			if err != nil {
+				u.devicesError = err.Error()
+				return
+			}
+			u.loadDevices()
+		})
+	})
+}
+
+func (u *uiApp) deviceSeen(at int64) string {
+	if at == 0 {
+		return u.t("settings.devices_never")
+	}
+	return u.dueLabel(time.UnixMicro(at))
+}
+
+func (u *uiApp) deviceGroup(c *ui.Context) {
+	u.settingsGroup(c, u.t("settings.devices"), func() {
+		head := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(8)
+		head.Children(func() {
+			ui.Text(c, u.t("settings.devices_desc")).FontSize(10.5).TextColor(c.Theme().TextMuted).Grow(1)
+			if u.devicesBusy {
+				components.Spinner(c, components.SpinnerRing).Size(12, 12)
+			}
+			if ui.Button(c, u.t("settings.devices_refresh")).Disabled(u.devicesBusy || !u.syncConfigured()).Clicked() {
+				u.loadDevices()
+			}
+		})
+		if u.devicesError != "" {
+			ui.Text(c, u.devicesError).FontSize(10.5).TextColor(c.Theme().Danger).Padding(13, 0, 13, 8)
+		}
+		if !u.devicesLoaded {
+			return
+		}
+		if len(u.devices) == 0 {
+			ui.Text(c, u.t("settings.devices_empty")).FontSize(10.5).TextColor(c.Theme().TextMuted).Padding(13, 0, 13, 10)
+		}
+		for _, device := range u.devices {
+			row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 7).Gap(10)
+			row.Children(func() {
+				ui.Column(c).Grow(1).Gap(2).Children(func() {
+					ui.Text(c, device.Name).FontSize(12)
+					meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
+					ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
+				})
+				if device.RevokedAt != 0 {
+					ui.Text(c, u.t("settings.devices_revoked")).FontSize(9.5).
+						TextColor(c.Theme().TextMuted).Padding(2, 6).Radius(5).Background(c.Theme().Surface)
+				} else if ui.Button(c, u.t("settings.devices_revoke")).Disabled(u.devicesBusy).Clicked() {
+					u.revokeDevice(device)
+				}
+			})
+			ui.Divider(c)
+		}
+	})
+}

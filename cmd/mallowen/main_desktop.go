@@ -85,6 +85,10 @@ type uiApp struct {
 	pairGen          int
 	pairJoinCode     string
 	pairPoll         time.Duration
+	devices          []pairedDevice
+	devicesBusy      bool
+	devicesLoaded    bool
+	devicesError     string
 	activityWin      *mygo.Window
 	activity         []app.Activity
 	activityToday    bool
