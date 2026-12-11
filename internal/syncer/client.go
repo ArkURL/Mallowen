@@ -96,7 +96,7 @@ func (c *Client) PullOps(ctx context.Context, cursor int64, limit int) (PullResu
 	return result, nil
 }
 
-// Snapshot downloads a SQLite snapshot and the sequence it covers.
+// Snapshot downloads the relay's snapshot and the sequence it covers.
 func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 	resp, err := c.do(ctx, http.MethodGet, "/v1/snapshot", nil, "")
 	if err != nil {
@@ -112,6 +112,39 @@ func (c *Client) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	return Snapshot{Seq: seq, Data: data}, nil
+}
+
+// SnapshotSeq reports the sequence the relay's snapshot covers, without
+// downloading it. A relay with no snapshot answers 404.
+func (c *Client) SnapshotSeq(ctx context.Context) (int64, error) {
+	resp, err := c.doWithAuth(ctx, http.MethodHead, "/v1/snapshot", nil, "", "")
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	seq, err := strconv.ParseInt(strings.TrimSpace(resp.Header.Get(SnapshotSeqHeader)), 10, 64)
+	if err != nil || seq <= 0 {
+		return 0, fmt.Errorf("sync: snapshot has no valid sequence")
+	}
+	return seq, nil
+}
+
+// PutSnapshot uploads a snapshot covering seq. The relay keeps the newest
+// one and refuses an older upload.
+func (c *Client) PutSnapshot(ctx context.Context, seq int64, data []byte) error {
+	if seq <= 0 {
+		return fmt.Errorf("sync: snapshot sequence must be positive")
+	}
+	if len(data) == 0 {
+		return fmt.Errorf("sync: empty snapshot")
+	}
+	headers := http.Header{}
+	headers.Set(SnapshotSeqHeader, strconv.FormatInt(seq, 10))
+	resp, err := c.doHeaders(ctx, http.MethodPut, "/v1/snapshot", data, "application/octet-stream", "", headers)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
 }
 
 // PutBlob uploads an attachment by its content hash.
@@ -226,6 +259,10 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, conte
 }
 
 func (c *Client) doWithAuth(ctx context.Context, method, path string, body []byte, contentType, auth string) (*http.Response, error) {
+	return c.doHeaders(ctx, method, path, body, contentType, auth, nil)
+}
+
+func (c *Client) doHeaders(ctx context.Context, method, path string, body []byte, contentType, auth string, headers http.Header) (*http.Response, error) {
 	var reader io.Reader
 	if body != nil {
 		reader = bytes.NewReader(body)
@@ -233,6 +270,9 @@ func (c *Client) doWithAuth(ctx context.Context, method, path string, body []byt
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, reader)
 	if err != nil {
 		return nil, err
+	}
+	for name, values := range headers {
+		req.Header[name] = values
 	}
 	if auth == "" && c.Token != "" {
 		auth = "Bearer " + c.Token

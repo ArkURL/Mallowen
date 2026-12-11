@@ -60,7 +60,10 @@ func (a *App) ImportJSON(ctx context.Context, raw []byte) error {
 	return a.replaceSnapshot(ctx, snap)
 }
 
-func validateSnapshot(snap dataSnapshot) error {
+// validateRows checks that every row refers to a row the snapshot also
+// carries, without requiring attachment bytes, which a sync snapshot leaves
+// on the relay.
+func validateRows(snap dataSnapshot) error {
 	projects := make(map[string]bool, len(snap.Projects))
 	for _, p := range snap.Projects {
 		if p.ID == "" {
@@ -117,10 +120,21 @@ func validateSnapshot(snap dataSnapshot) error {
 		if a.Sha256 == "" {
 			return fmt.Errorf("attachment %s has no hash", a.ID)
 		}
+		attachments[a.ID] = true
+	}
+	return nil
+}
+
+// validateSnapshot checks the rows and that an imported file carries the
+// bytes of every attachment it names.
+func validateSnapshot(snap dataSnapshot) error {
+	if err := validateRows(snap); err != nil {
+		return err
+	}
+	for _, a := range snap.Attachments {
 		if _, ok := snap.Blobs[a.Sha256]; !ok {
 			return fmt.Errorf("attachment %s has no data", a.ID)
 		}
-		attachments[a.ID] = true
 	}
 	return nil
 }

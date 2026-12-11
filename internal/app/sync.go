@@ -11,9 +11,10 @@ import (
 
 // SyncResult counts what one sync pass exchanged.
 type SyncResult struct {
-	Pushed   int
-	Pulled   int
-	Rejected int
+	Pushed       int
+	Pulled       int
+	Rejected     int
+	Bootstrapped bool
 }
 
 // SyncOnce exchanges operations and reloads the visible data when a pull
@@ -24,7 +25,7 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 	if err != nil {
 		return result, err
 	}
-	if result.Pulled > 0 {
+	if result.Pulled > 0 || result.Bootstrapped {
 		if err := a.Reload(ctx); err != nil {
 			return result, err
 		}
@@ -40,6 +41,11 @@ func (a *App) SyncOnce(ctx context.Context, client *syncer.Client) (SyncResult, 
 // the exchange is done.
 func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResult, error) {
 	var result SyncResult
+	bootstrapped, err := a.bootstrapSnapshot(ctx, client)
+	if err != nil {
+		return result, err
+	}
+	result.Bootstrapped = bootstrapped
 	for {
 		pending, err := a.store.PendingOps(ctx, 200)
 		if err != nil {
@@ -109,6 +115,9 @@ func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResu
 	if err := a.syncBlobs(ctx, client); err != nil {
 		return result, err
 	}
+	// A snapshot only speeds up a new device; the operations are already on
+	// the relay, so a failed upload does not fail the sync.
+	_ = a.uploadSnapshot(ctx, client)
 	return result, nil
 }
 

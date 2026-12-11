@@ -1,8 +1,8 @@
 # Mallowen Sync Server v1 API Contract
 
 Status: draft for implementation (2026-12-08). The reference relay in
-internal/relay implements operations, pagination, blobs and pairing;
-snapshots are still to come.
+internal/relay implements operations, pagination, blobs, pairing and
+snapshots.
 
 This document is the concrete wire contract for the self-hosted Mallowen relay. ADR-002 defines why sync is an operation log with client-side merging; ADR-004 defines pairing and the relay model. This contract fixes the v1 request and response shapes, so client and server can be built independently.
 
@@ -153,22 +153,45 @@ Response 200:
 - limit defaults to 500 and is capped at 500.
 - An empty response is valid.
 
-### 5.3 GET /v1/snapshot
+### 5.3 Snapshot endpoints
 
-Download a point-in-time SQLite database for a new device.
+A snapshot is a checkpoint a client produces so a new device can skip the
+operation log. The relay stores it as opaque bytes: it never opens or
+interprets the file, so it carries no todo semantics and stays compatible
+with E2EE later.
 
-Response 200:
+PUT /v1/snapshot
 
-    Content-Type: application/vnd.sqlite3
+    Authorization: Bearer <device token>
+    Content-Type: application/octet-stream
     X-Mallowen-Seq: <sequence covered>
 
-The body is a complete SQLite database. The snapshot must be safe to open as a normal local database by the client.
+- Body: gzip-compressed JSON holding the projects, todos, comments,
+  reminders and attachment metadata. Attachment bytes are excluded; they
+  travel through the blob endpoints.
+- X-Mallowen-Seq must be positive and must not exceed the newest stored
+  operation sequence, or the relay returns 409 snapshot_ahead.
+- An upload older than the stored snapshot returns 409 snapshot_stale, so a
+  device that has been offline cannot roll the workspace back.
+- Bodies over 64 MiB return 413 payload_too_large.
+- 204 on success. One snapshot is kept per workspace; the file it replaces
+  is deleted.
 
-- If no snapshot exists, return 404 not_found. The client then pulls from 0.
-- The server creates a snapshot after every 5,000 accepted ops and once a day when idle.
-- Snapshot creation must checkpoint the write-ahead log and copy a consistent database.
-- After opening the snapshot, the client sets its cursor to X-Mallowen-Seq, then calls GET /v1/ops with that cursor.
-- Snapshot generation is internal to the server; clients must not assume a snapshot is newer than their cursor.
+GET /v1/snapshot, HEAD /v1/snapshot
+
+    Content-Type: application/octet-stream
+    X-Mallowen-Seq: <sequence covered>
+
+- 404 not_found when no snapshot exists. The client then pulls from 0.
+- HEAD returns only the headers; the client uses it to decide whether its
+  own snapshot is stale.
+- After downloading, the client replaces its rows, sets its cursor to
+  X-Mallowen-Seq, then calls GET /v1/ops with that cursor.
+- A device adopts a snapshot only when it holds no local data. A device that
+  already has work pushes that work instead, so two histories are not mixed.
+- The client writes a snapshot after a sync when the relay has none, or when
+  2,000 operations have accumulated after the stored one. A failed upload
+  does not fail the sync.
 
 ### 5.4 Blob endpoints
 
@@ -345,6 +368,8 @@ The server validates shape and ownership, not todo semantics.
 
 `app.SyncOnce` implements the push and pull loop:
 
+    0. If the cursor is 0 and the device holds no data, try GET /v1/snapshot
+       first; when it exists, replace the rows and set the cursor.
     1. Push pending local ops in batches of 200.
        - For each accepted id, mark the op with its server sequence.
        - Stop on rejected ops or transport errors so they can be inspected.
@@ -393,4 +418,5 @@ The server should be implemented against this document, not against the client's
 - Revoked tokens receive 401/403 and cannot sync.
 - A blob with the wrong hash is rejected.
 - A pairing code expires and cannot be reused.
-- A snapshot from the server opens as a valid local database.
+- A new device bootstraps from a snapshot without replaying the log, and a
+device with local work does not adopt it.

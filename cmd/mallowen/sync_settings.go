@@ -179,7 +179,7 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 		u.syncRetry = nil
 		u.syncLast = time.Now()
 		_ = u.app.SetSyncedAt(context.Background(), u.syncLast)
-		if result.Pulled > 0 {
+		if result.Pulled > 0 || result.Bootstrapped {
 			ctx := context.Background()
 			if err := u.app.Reload(ctx); err != nil {
 				u.syncError = err.Error()

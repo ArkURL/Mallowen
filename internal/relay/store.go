@@ -21,6 +21,8 @@ var (
 	ErrUnauthorized = errors.New("relay: unauthorized")
 	ErrForbidden    = errors.New("relay: forbidden")
 	ErrNotFound     = errors.New("relay: not found")
+	// ErrSnapshotStale means an upload is older than the stored snapshot.
+	ErrSnapshotStale = errors.New("relay: snapshot is older than the stored one")
 )
 
 // Device is an authenticated sync client.
@@ -220,6 +222,68 @@ func (s *Store) PullOps(ctx context.Context, since int64, limit int) (syncer.Pul
 }
 
 // RecordBlob remembers a blob's size after its file was written.
+// SnapshotInfo points at the workspace's latest snapshot file.
+type SnapshotInfo struct {
+	Seq       int64
+	Path      string
+	CreatedAt int64
+}
+
+// MaxOpSeq is the newest operation sequence in the workspace, or 0.
+func (s *Store) MaxOpSeq(ctx context.Context) (int64, error) {
+	rows, err := s.db.Query(ctx, "SELECT COALESCE(MAX(seq), 0) FROM op WHERE workspace_id = ?", s.workspace)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt(rows.Values[0][0]), nil
+}
+
+// LatestSnapshot returns the workspace's snapshot, or ErrNotFound when no
+// device has uploaded one.
+func (s *Store) LatestSnapshot(ctx context.Context) (SnapshotInfo, error) {
+	rows, err := s.db.Query(ctx, "SELECT seq, blob_path, created_at FROM snapshot WHERE workspace_id = ?", s.workspace)
+	if err != nil {
+		return SnapshotInfo{}, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) != 3 {
+		return SnapshotInfo{}, ErrNotFound
+	}
+	return SnapshotInfo{
+		Seq:       asInt(rows.Values[0][0]),
+		Path:      asString(rows.Values[0][1]),
+		CreatedAt: asInt(rows.Values[0][2]),
+	}, nil
+}
+
+// SaveSnapshot records a snapshot file and returns the file it replaced.
+// An upload older than the stored snapshot is refused so a device that has
+// been offline cannot roll the workspace's snapshot back.
+func (s *Store) SaveSnapshot(ctx context.Context, seq int64, path string) (string, error) {
+	previous := ""
+	rows, err := s.db.Query(ctx, "SELECT blob_path FROM snapshot WHERE workspace_id = ?", s.workspace)
+	if err != nil {
+		return "", err
+	}
+	if len(rows.Values) > 0 && len(rows.Values[0]) > 0 {
+		previous = asString(rows.Values[0][0])
+	}
+	res, err := s.db.Execute(ctx,
+		"INSERT INTO snapshot(id, workspace_id, seq, blob_path, created_at) VALUES(?, ?, ?, ?, ?) "+
+			"ON CONFLICT(id) DO UPDATE SET seq = excluded.seq, blob_path = excluded.blob_path, created_at = excluded.created_at "+
+			"WHERE excluded.seq >= snapshot.seq",
+		s.workspace, s.workspace, seq, path, time.Now().UnixMicro())
+	if err != nil {
+		return "", err
+	}
+	if res.Changes == 0 {
+		return "", ErrSnapshotStale
+	}
+	return previous, nil
+}
+
 func (s *Store) RecordBlob(ctx context.Context, sha string, size int64) error {
 	if sha == "" {
 		return errors.New("relay: empty blob hash")

@@ -20,6 +20,7 @@ const (
 	DefaultMaxBlob = 25 << 20
 	maxPushOps     = 500
 	maxPushBody    = 8 << 20
+	maxSnapshot    = 64 << 20
 )
 
 // Server is the relay's HTTP surface.
@@ -155,11 +156,127 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticate(w, r); !ok {
 		return
 	}
-	if r.Method != http.MethodGet {
-		methodNotAllowed(w, "GET")
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.getSnapshot(w, r)
+	case http.MethodPut:
+		s.putSnapshot(w, r)
+	default:
+		methodNotAllowed(w, "GET, HEAD, PUT")
+	}
+}
+
+// getSnapshot serves the workspace's snapshot with the sequence it covers.
+// The body is whatever the uploading client wrote; the relay does not
+// interpret it.
+func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) {
+	info, err := s.store.LatestSnapshot(r.Context())
+	if errors.Is(err, ErrNotFound) {
+		writeError(w, http.StatusNotFound, "not_found", "no snapshot has been uploaded")
 		return
 	}
-	writeError(w, http.StatusNotFound, "not_found", "snapshot is not available")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	f, err := os.Open(s.snapshotPath(info.Path))
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeError(w, http.StatusNotFound, "not_found", "snapshot file is missing")
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	defer f.Close()
+	w.Header().Set(syncer.SnapshotSeqHeader, strconv.FormatInt(info.Seq, 10))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, info.Path, time.UnixMicro(info.CreatedAt), f)
+}
+
+// putSnapshot stores a snapshot covering X-Mallowen-Seq. The sequence must
+// exist in the operation log and must not go back behind the stored one.
+func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
+	seq, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get(syncer.SnapshotSeqHeader)), 10, 64)
+	if err != nil || seq <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "X-Mallowen-Seq must be a positive integer")
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, maxSnapshot+1)
+	data, err := io.ReadAll(body)
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "snapshot exceeds the size limit")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "could not read snapshot")
+		return
+	}
+	if int64(len(data)) > maxSnapshot {
+		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "snapshot exceeds the size limit")
+		return
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "snapshot is empty")
+		return
+	}
+	maxSeq, err := s.store.MaxOpSeq(r.Context())
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	if seq > maxSeq {
+		writeError(w, http.StatusConflict, "snapshot_ahead", "snapshot covers operations the relay does not have")
+		return
+	}
+	name := s.store.WorkspaceID() + "-" + strconv.FormatInt(seq, 10) + ".snap"
+	if err := s.writeSnapshot(name, data); err != nil {
+		s.fail(w, err)
+		return
+	}
+	previous, err := s.store.SaveSnapshot(r.Context(), seq, name)
+	if err != nil {
+		_ = os.Remove(s.snapshotPath(name))
+		if errors.Is(err, ErrSnapshotStale) {
+			writeError(w, http.StatusConflict, "snapshot_stale", "the relay already has a newer snapshot")
+			return
+		}
+		s.fail(w, err)
+		return
+	}
+	if previous != "" && previous != name {
+		_ = os.Remove(s.snapshotPath(previous))
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) snapshotPath(name string) string {
+	return filepath.Join(s.blobs, "snapshots", filepath.Base(name))
+}
+
+// writeSnapshot writes a snapshot file atomically under the snapshot
+// directory.
+func (s *Server) writeSnapshot(name string, data []byte) error {
+	dir := filepath.Dir(s.snapshotPath(name))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".snapshot-*")
+	if err != nil {
+		return err
+	}
+	path := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(path)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(path)
+		return err
+	}
+	return os.Rename(path, s.snapshotPath(name))
 }
 
 func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
