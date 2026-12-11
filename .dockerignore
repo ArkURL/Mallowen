@@ -1,0 +1,11 @@
+.git
+.gitignore
+dist
+.mygo
+reference
+mallowen
+**/.build
+**/*.app
+*.dmg
+*.zip
+*.db

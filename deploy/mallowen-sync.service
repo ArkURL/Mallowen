@@ -1,0 +1,33 @@
+[Unit]
+Description=Mallowen sync relay
+Documentation=https://github.com/arkurl/Mallowen/blob/main/docs/sync-server.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mallowen
+Group=mallowen
+# StateDirectory creates /var/lib/mallowen-sync owned by the service user.
+StateDirectory=mallowen-sync
+WorkingDirectory=/var/lib/mallowen-sync
+# The SQLite module is a shared library; install it beside this path, or
+# point this variable at wherever it lives.
+Environment=MYGO_NATIVE_SQLITECORE=/usr/local/lib/mallowen-sync/libSqlitecore.so
+ExecStart=/usr/local/bin/mallowen-sync \
+    -addr 127.0.0.1:8787 \
+    -db /var/lib/mallowen-sync/relay.db \
+    -blobs /var/lib/mallowen-sync/blobs \
+    -backup-dir /var/lib/mallowen-sync/backups
+Restart=on-failure
+RestartSec=5
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/mallowen-sync
+
+[Install]
+WantedBy=multi-user.target

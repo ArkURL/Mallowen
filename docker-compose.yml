@@ -1,0 +1,18 @@
+services:
+  sync:
+    build: .
+    image: mallowen-sync:local
+    restart: unless-stopped
+    ports:
+      # Loopback only: put a TLS reverse proxy in front for remote devices.
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - mallowen-sync:/data
+    environment:
+      # Optional: choose the first device token. When empty, the first start
+      # prints a generated token in the logs.
+      MALLOWEN_SYNC_TOKEN: ${MALLOWEN_SYNC_TOKEN:-}
+      TZ: ${TZ:-UTC}
+
+volumes:
+  mallowen-sync:

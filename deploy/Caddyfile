@@ -1,0 +1,10 @@
+# Put the relay behind Caddy for automatic TLS. The relay itself listens on
+# loopback only; devices connect to this hostname.
+#
+#   /etc/caddy/Caddyfile
+#
+# Replace sync.example.com and keep the proxied address in step with -addr.
+
+sync.example.com {
+	reverse_proxy 127.0.0.1:8787
+}
