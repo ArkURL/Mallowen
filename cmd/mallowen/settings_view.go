@@ -28,7 +28,7 @@ func (u *uiApp) openSettings() {
 	u.settingsLoading = !u.settingsWarm
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:     u.t("settings.title"),
-		Width:     980,
+		Width:     1040,
 		Height:    700,
 		MinWidth:  760,
 		MinHeight: 520,
@@ -75,10 +75,22 @@ func indexOf(options []string, value string) int {
 	return 0
 }
 
+// appIconView draws the application icon, falling back to the letter mark
+// if the image cannot be decoded.
+func (u *uiApp) appIconView(c *ui.Context, size float32) ui.Element {
+	if icon := appIcon(); icon != nil {
+		return ui.Image(c, icon).Width(size).Height(size)
+	}
+	mark := ui.Column(c).Width(size).Height(size).Center().Radius(size / 3).Background(c.Theme().Accent)
+	mark.Children(func() {
+		ui.Text(c, "M").FontSize(size * 0.45).Bold().TextColor(c.Theme().AccentText)
+	})
+	return mark
+}
+
 func (u *uiApp) settingsLoadingView(c *ui.Context) {
 	ui.Column(c).Fill().Background(u.panelColor(c)).Center().Gap(10).Children(func() {
-		mark := ui.Column(c).Width(38).Height(38).Center().Radius(10).Background(c.Theme().Accent)
-		mark.Children(func() { ui.Text(c, "M").FontSize(17).Bold().TextColor(c.Theme().AccentText) })
+		u.appIconView(c, 42)
 		components.Spinner(c, components.SpinnerRing).Size(24, 24).Label(u.t("settings.loading"))
 		ui.Text(c, u.t("settings.loading")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 	})
@@ -99,15 +111,6 @@ func (u *uiApp) settingsView(c *ui.Context) {
 	}
 	ui.Row(c).Fill().Background(u.panelColor(c)).Children(func() {
 		ui.Column(c).Width(210).AlignSelf(ui.Stretch).Padding(18, 14, 14, 14).Gap(3).Background(c.Theme().SurfaceHover).Children(func() {
-			brand := ui.Row(c).AlignSelf(ui.Stretch).Gap(9).Padding(0, 8, 16, 10)
-			brand.Children(func() {
-				mark := ui.Column(c).Width(26).Height(26).Center().Radius(8).Background(c.Theme().Accent.Alpha(0.12))
-				mark.Children(func() { components.Icon(c, lucide.Settings).Size(13, 13).TextColor(c.Theme().Accent) })
-				ui.Column(c).Gap(1).Children(func() {
-					ui.Text(c, "Mallowen").FontSize(12).Bold()
-					ui.Text(c, u.t("settings.title")).FontSize(9.5).TextColor(c.Theme().TextMuted)
-				})
-			})
 			u.settingsNav(c, "general", lucide.Settings, u.t("settings.general"))
 			u.settingsNav(c, "appearance", lucide.Palette, u.t("settings.appearance"))
 			u.settingsNav(c, "notifications", lucide.Bell, u.t("settings.notifications"))
@@ -307,7 +310,7 @@ func (u *uiApp) settingsAppearance(c *ui.Context) {
 	}
 	u.settingsHeader(c, u.t("settings.appearance"))
 	u.settingsGroup(c, u.t("settings.palette_group"), func() {
-		cards := ui.Row(c).Wrap().Gap(10).Padding(8)
+		cards := ui.Row(c).Gap(10).Padding(8)
 		cards.Children(func() {
 			for _, name := range apptheme.PaletteNames() {
 				u.paletteCard(c, name, palette, dark)
@@ -366,7 +369,7 @@ func (u *uiApp) paletteCard(c *ui.Context, name, selected string, dark bool) {
 	p := apptheme.ColorsFor(name, dark)
 	accent := apptheme.Accent(name, u.app.Settings.Accent, dark)
 	chosen := name == selected
-	card := ui.Column(c).Width(128).Gap(7).Padding(8).Radius(9).Background(c.Theme().Background).Border(1, c.Theme().Border).Cursor(ui.CursorPointer)
+	card := ui.Column(c).Grow(1).Gap(7).Padding(8).Radius(9).Background(c.Theme().Background).Border(1, c.Theme().Border).Cursor(ui.CursorPointer)
 	if chosen {
 		card.Border(2, c.Theme().Accent)
 	} else if card.Hovered() {
@@ -724,8 +727,7 @@ func (u *uiApp) settingsData(c *ui.Context) {
 func (u *uiApp) settingsAbout(c *ui.Context) {
 	u.settingsHeader(c, u.t("settings.about"))
 	ui.Column(c).AlignSelf(ui.Stretch).Padding(18).Gap(8).Radius(12).Background(c.Theme().Surface).Border(1, c.Theme().Border).Children(func() {
-		mark := ui.Column(c).Width(42).Height(42).Center().Radius(11).Background(c.Theme().Accent)
-		mark.Children(func() { ui.Text(c, "M").FontSize(19).Bold().TextColor(c.Theme().AccentText) })
+		u.appIconView(c, 46)
 		ui.Text(c, "Mallowen").FontSize(16).Bold()
 		ui.Text(c, u.t("settings.about_body")).FontSize(11).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(6).Children(func() {

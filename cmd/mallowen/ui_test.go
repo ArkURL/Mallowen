@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"math"
 	"path/filepath"
 	"testing"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
+	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
 
 func newTestUI(t *testing.T) *uiApp {
@@ -92,6 +94,31 @@ func TestActivityProjectFilterUsesLocalizedInbox(t *testing.T) {
 	}
 }
 
+func TestAppIconReplacesLetterMarks(t *testing.T) {
+	if appIcon() == nil {
+		t.Fatal("app icon failed to decode")
+	}
+	u := previewUI(t)
+	u.settingsSection = "about"
+	tt := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(tt)
+	tt.Frame()
+	for _, text := range tt.Texts() {
+		if text == "M" {
+			t.Fatalf("about page still shows the letter mark: %q", tt.Texts())
+		}
+	}
+	u.settingsLoading = true
+	lt := ui.NewTester(u.settingsView, 980, 700)
+	styleTester(lt)
+	lt.Frame()
+	for _, text := range lt.Texts() {
+		if text == "M" {
+			t.Fatalf("loading view still shows the letter mark: %q", lt.Texts())
+		}
+	}
+}
+
 func TestSettingsLoadingView(t *testing.T) {
 	u := previewUI(t)
 	u.settingsLoading = true
@@ -116,6 +143,28 @@ func TestSettingsDataActions(t *testing.T) {
 	for _, key := range []string{"settings.import_json", "settings.backup_now", "settings.restore_backup"} {
 		if !tt.HasText(u.t(key)) {
 			t.Fatalf("settings data missing %q: %q", key, tt.Texts())
+		}
+	}
+}
+
+func TestPaletteCardsStayOnOneRow(t *testing.T) {
+	u := previewUI(t)
+	u.settingsSection = "appearance"
+	for _, width := range []int{1040, 980, 760} {
+		tt := ui.NewTester(u.settingsView, width, 700)
+		styleTester(tt)
+		tt.Frame()
+		rowY := float32(-1)
+		for _, name := range apptheme.PaletteNames() {
+			rect, ok := tt.Find(u.t("settings.palette_" + name))
+			if !ok {
+				t.Fatalf("width %d: palette %s missing: %q", width, name, tt.Texts())
+			}
+			if rowY < 0 {
+				rowY = rect.Y
+			} else if math.Abs(float64(rect.Y-rowY)) > 1 {
+				t.Fatalf("width %d: palette %s wrapped to y=%.1f, first row y=%.1f", width, name, rect.Y, rowY)
+			}
 		}
 	}
 }

@@ -385,6 +385,15 @@ func (u *uiApp) fail(err error) {
 	u.app.Status = u.errorText(err)
 }
 
+func (u *uiApp) todoByID(id string) *domain.Todo {
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].ID == id {
+			return &u.app.AllTodos[i]
+		}
+	}
+	return u.app.Todo(id)
+}
+
 func (u *uiApp) syncDrafts() {
 	sel := u.app.SelectedTodo
 	if u.draftFor == sel {
@@ -404,7 +413,7 @@ func (u *uiApp) syncDrafts() {
 	u.commentsScroll.X = 0
 	u.commentsScroll.Y = 0
 	u.doc = richtext.NewDocument(richtext.NewText(""))
-	if t := u.app.Todo(sel); t != nil {
+	if t := u.todoByID(sel); t != nil {
 		u.draftTitle = t.Title
 		if t.DueAt > 0 {
 			u.due = time.UnixMicro(t.DueAt)
@@ -417,7 +426,7 @@ func (u *uiApp) syncDrafts() {
 	}
 	if r := u.app.ReminderFor(sel); r != nil {
 		u.reminderOn = true
-		u.reminderLead = u.reminderLeadFor(u.app.Todo(sel), r)
+		u.reminderLead = u.reminderLeadFor(u.todoByID(sel), r)
 	} else {
 		u.reminderOn = false
 		u.reminderLead = u.defaultReminderLead()
@@ -647,7 +656,7 @@ func (u *uiApp) setReminder(todoID string, on bool) {
 		u.reminderOn = false
 		return
 	}
-	at := u.reminderFireAtFor(u.app.Todo(todoID), u.reminderLead)
+	at := u.reminderFireAtFor(u.todoByID(todoID), u.reminderLead)
 	if err := u.app.SetReminder(ctx, todoID, at); err != nil {
 		u.fail(err)
 		u.reminderOn = false
@@ -660,7 +669,7 @@ func (u *uiApp) saveReminder(todoID string) {
 	if !u.reminderOn {
 		return
 	}
-	at := u.reminderFireAtFor(u.app.Todo(todoID), u.reminderLead)
+	at := u.reminderFireAtFor(u.todoByID(todoID), u.reminderLead)
 	if err := u.app.SetReminder(context.Background(), todoID, at); err != nil {
 		u.fail(err)
 	}
@@ -2072,7 +2081,7 @@ func (u *uiApp) reminderFor(id string) time.Time {
 	if u.app.SelectedTodo == id {
 		lead = u.reminderLead
 	}
-	return u.reminderFireAtFor(u.app.Todo(id), lead)
+	return u.reminderFireAtFor(u.todoByID(id), lead)
 }
 
 func (u *uiApp) openTodo(ctx context.Context, id string) {

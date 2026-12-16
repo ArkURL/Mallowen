@@ -146,6 +146,12 @@ go tool mygo native check internal/reminders/localnotify
 - [ ] MCP 与 AI 辅助
 - [ ] Android 客户端
 
+## 同步文档
+
+- [同步设置与服务器部署指南（中英双语）](docs/sync-guide.md)
+- [同步服务器运维与参数](docs/sync-server.md)
+- [v1 同步协议契约](docs/sync-server-v1.md)
+
 ## 架构决策
 
 - [ADR-001：原生 UI + 平台适配层](docs/adr/0001-native-ui-with-platform-kit.md)

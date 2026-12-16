@@ -147,6 +147,12 @@ go tool mygo native check internal/reminders/localnotify
 - [ ] MCP and AI assistance
 - [ ] Android client
 
+## Sync documentation
+
+- [Sync setup and server deployment guide (Chinese and English)](docs/sync-guide.md)
+- [Running the sync relay](docs/sync-server.md)
+- [v1 sync protocol contract](docs/sync-server-v1.md)
+
 ## Architecture decisions
 
 - [ADR-001: Native UI with a platform kit](docs/adr/0001-native-ui-with-platform-kit.md)

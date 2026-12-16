@@ -152,12 +152,14 @@ created.
 
 ## Client
 
+See "docs/sync-guide.md" for the bilingual client and server setup guide.
+
 Settings → Sync opens on the current state. When connected it shows the server
 and last sync, with "Sync now" and "Disconnect"; when it is off it offers
-pairing and manual setup instead. The server URL and device token live behind
-"Set up manually", and the token is kept in the system keychain, not in the
-database. Changing to another server asks first, then rebases the local
-history so the current data uploads to the new server.
+onboarding steps, pairing and manual setup instead. The server URL and device
+token live behind "Connect manually", and the token is kept in the system
+keychain, not in the database. Changing to another server asks first, then
+rebases the local history so the current data uploads to the new server.
 
 Settings → Sync → Pair devices creates an 8-character code on the trusted
 device, or joins with one. Both devices show a six-digit security code; the

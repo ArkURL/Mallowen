@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
+	"github.com/oneo-me/onevra/source/icons/lucide"
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/syncer"
@@ -18,6 +19,7 @@ import (
 
 const (
 	syncTokenKey    = "sync-token"
+	syncGuideURL    = "https://github.com/arkurl/Mallowen/blob/main/docs/sync-guide.md"
 	syncDebounce    = 800 * time.Millisecond
 	syncPollDefault = 250 * time.Millisecond
 )
@@ -531,7 +533,14 @@ func (u *uiApp) settingsSync(c *ui.Context) {
 		u.loadDevices()
 	}
 	u.settingsHeader(c, u.t("settings.sync"))
+	ui.Row(c).AlignSelf(ui.Stretch).Gap(6).Children(func() {
+		components.Icon(c, lucide.BookOpen).Size(12, 12).TextColor(c.Theme().Accent)
+		ui.Link(c, u.t("settings.sync_guide_link"), syncGuideURL).FontSize(10.5)
+	})
 	u.syncHero(c)
+	if !u.syncConfigured() && !u.syncAuth && u.pairMode == "" && !u.syncManual {
+		u.syncGuide(c)
+	}
 	if u.syncManual {
 		u.syncManualGroup(c)
 	}
@@ -541,6 +550,21 @@ func (u *uiApp) settingsSync(c *ui.Context) {
 	if u.syncConfigured() {
 		u.deviceGroup(c)
 	}
+}
+
+// syncGuide explains the first-time setup when sync is not configured.
+func (u *uiApp) syncGuide(c *ui.Context) {
+	u.settingsGroup(c, u.t("settings.sync_guide_title"), func() {
+		ui.Column(c).AlignSelf(ui.Stretch).Padding(13, 10).Gap(5).Children(func() {
+			for _, key := range []string{
+				"settings.sync_guide_step1",
+				"settings.sync_guide_step2",
+				"settings.sync_guide_step3",
+			} {
+				ui.Text(c, u.t(key)).FontSize(10.5).TextColor(c.Theme().TextMuted)
+			}
+		})
+	})
 }
 
 // syncHero is the state and the primary actions of the sync page.
@@ -558,11 +582,12 @@ func (u *uiApp) syncHero(c *ui.Context) {
 				ui.Column(c).Width(8).Height(8).Radius(4).Background(tone)
 			}
 			ui.Text(c, status.label).FontSize(13).Bold().TextColor(tone)
-			ui.Spacer(c)
-			u.syncHeroActions(c)
 		})
 		if status.detail != "" {
 			ui.Text(c, status.detail).FontSize(10.5).TextColor(c.Theme().TextMuted)
+		}
+		if u.syncError != "" && u.syncError != status.detail {
+			ui.Text(c, u.syncError).FontSize(10.5).TextColor(c.Theme().Danger)
 		}
 		if status.pending > 0 {
 			ui.Text(c, u.tf("app.pending_push", status.pending)).FontSize(10.5).TextColor(c.Theme().TextMuted)
@@ -570,13 +595,17 @@ func (u *uiApp) syncHero(c *ui.Context) {
 		if u.syncNotice != "" {
 			ui.Text(c, u.syncNotice).FontSize(10.5).TextColor(c.Theme().Accent)
 		}
+		ui.Divider(c)
+		ui.Row(c).AlignSelf(ui.Stretch).Gap(8).Children(func() {
+			u.syncHeroActions(c)
+		})
 	})
 }
 
 func (u *uiApp) syncHeroActions(c *ui.Context) {
 	switch {
 	case u.syncAuth:
-		if ui.Button(c, u.t("settings.pairing_join")).Clicked() {
+		if ui.PrimaryButton(c, u.t("settings.pairing_join")).Clicked() {
 			u.pairMode = "join"
 			u.pairError = ""
 		}
@@ -584,7 +613,7 @@ func (u *uiApp) syncHeroActions(c *ui.Context) {
 			u.syncManual = !u.syncManual
 		}
 	case u.syncConfigured():
-		if ui.Button(c, u.t("settings.sync_now")).Disabled(u.syncBusy).Clicked() {
+		if ui.PrimaryButton(c, u.t("settings.sync_now")).Disabled(u.syncBusy).Clicked() {
 			u.syncNow()
 		}
 		if ui.Button(c, u.t("settings.sync_snapshot")).Disabled(u.syncBusy).Clicked() {
@@ -597,7 +626,7 @@ func (u *uiApp) syncHeroActions(c *ui.Context) {
 			u.disconnectSync()
 		}
 	default:
-		if ui.Button(c, u.t("settings.pairing_join")).Clicked() {
+		if ui.PrimaryButton(c, u.t("settings.pairing_join")).Clicked() {
 			u.pairMode = "join"
 			u.pairError = ""
 		}
@@ -611,15 +640,18 @@ func (u *uiApp) syncHeroActions(c *ui.Context) {
 func (u *uiApp) syncManualGroup(c *ui.Context) {
 	u.settingsGroup(c, u.t("settings.sync_manual_title"), func() {
 		u.settingsRow(c, u.t("settings.sync_url"), u.t("settings.sync_url_desc"), func() {
-			ui.TextInput(c, &u.syncURLDraft).Width(320).Height(28).Placeholder("https://sync.example.com")
+			ui.TextInput(c, &u.syncURLDraft).Width(320).Height(28).
+				Label(u.t("settings.sync_url")).Placeholder("https://sync.example.com")
 		})
 		placeholder := u.t("settings.sync_token_placeholder")
 		if u.syncToken != "" {
 			placeholder = u.t("settings.sync_token_saved")
 		}
 		u.settingsRow(c, u.t("settings.sync_token"), u.t("settings.sync_token_desc"), func() {
-			ui.TextInput(c, &u.syncTokenDraft).Width(320).Height(28).Password().Placeholder(placeholder)
+			ui.TextInput(c, &u.syncTokenDraft).Width(320).Height(28).Password().
+				Label(u.t("settings.sync_token")).Placeholder(placeholder)
 		})
+		ui.Text(c, u.t("settings.sync_manual_help")).FontSize(10).TextColor(c.Theme().TextMuted).Padding(13, 2, 13, 4)
 		row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(8)
 		row.Children(func() {
 			ui.Spacer(c)
@@ -629,7 +661,7 @@ func (u *uiApp) syncManualGroup(c *ui.Context) {
 			if ui.Button(c, u.t("settings.sync_manual_hide")).Clicked() {
 				u.syncManual = false
 			}
-			if ui.Button(c, u.t("settings.sync_save")).Disabled(u.syncBusy).Clicked() {
+			if ui.PrimaryButton(c, u.t("settings.sync_save")).Disabled(u.syncBusy).Clicked() {
 				u.saveSyncConfig()
 			}
 		})

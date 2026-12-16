@@ -149,6 +149,32 @@ func (u *uiApp) deviceSeen(at int64) string {
 	return u.dueLabel(time.UnixMicro(at))
 }
 
+// platformLabel shows the platform recorded by clients in a friendly form.
+func platformLabel(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "darwin", "macos":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	case "ios":
+		return "iOS"
+	case "android":
+		return "Android"
+	default:
+		return platform
+	}
+}
+
+func (u *uiApp) deviceMeta(device pairedDevice) string {
+	seen := u.deviceSeen(device.LastSeenAt)
+	if platform := platformLabel(device.Platform); platform != "" {
+		return platform + " · " + seen
+	}
+	return seen
+}
+
 func (u *uiApp) deviceGroup(c *ui.Context) {
 	u.settingsGroup(c, u.t("settings.devices"), func() {
 		head := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 8).Gap(8)
@@ -180,7 +206,7 @@ func (u *uiApp) deviceGroup(c *ui.Context) {
 					ui.Column(c).Grow(1).Gap(4).Children(func() {
 						in := ui.TextInput(c, &u.deviceDraft).AlignSelf(ui.Stretch).Height(28)
 						in.OnSubmit(func() { u.saveDeviceName(device) })
-						meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
+						meta := u.deviceMeta(device)
 						ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
 					})
 					if ui.Button(c, u.t("settings.devices_save")).Disabled(u.devicesBusy).Clicked() {
@@ -202,7 +228,7 @@ func (u *uiApp) deviceGroup(c *ui.Context) {
 									Background(c.Theme().Accent.Alpha(0.10))
 							}
 						})
-						meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
+						meta := u.deviceMeta(device)
 						ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
 					})
 					if device.RevokedAt != 0 {

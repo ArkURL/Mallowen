@@ -508,7 +508,7 @@ func (u *uiApp) hostPairing(c *ui.Context) {
 	head.Children(func() {
 		ui.Text(c, u.t("settings.pairing_code")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
 		ui.Spacer(c)
-		if u.pairBusy {
+		if u.pairBusy || u.pairStatus == "waiting" || u.pairStatus == "confirmed" {
 			components.Spinner(c, components.SpinnerRing).Size(12, 12)
 		}
 	})
@@ -525,17 +525,20 @@ func (u *uiApp) hostPairing(c *ui.Context) {
 			})
 		}
 		ui.Text(c, u.t("settings.pairing_code_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
+		if !u.pairExpires.IsZero() {
+			ui.Text(c, u.tf("settings.pairing_expires", u.reminderLabel(u.pairExpires))).FontSize(10).TextColor(c.Theme().TextMuted)
+		}
 		if u.pairQR != nil {
 			ui.Text(c, u.t("settings.pairing_qr_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
 		}
 	}
 	switch u.pairStatus {
 	case "claimed":
-		ui.Text(c, u.tf("settings.pairing_claimed", u.pairClaimer, u.pairClaimerOS)).FontSize(11)
+		ui.Text(c, u.tf("settings.pairing_claimed", u.pairClaimer, platformLabel(u.pairClaimerOS))).FontSize(11)
 		u.sasRow(c)
 		row := ui.Row(c).Gap(8)
 		row.Children(func() {
-			if ui.Button(c, u.t("settings.pairing_confirm")).Disabled(u.pairBusy || u.pairSAS == "").Clicked() {
+			if ui.PrimaryButton(c, u.t("settings.pairing_confirm")).Disabled(u.pairBusy || u.pairSAS == "").Clicked() {
 				u.confirmPairingHost()
 			}
 			if ui.Button(c, u.t("settings.pairing_cancel")).Disabled(u.pairBusy).Clicked() {
@@ -579,13 +582,15 @@ func (u *uiApp) joinPairing(c *ui.Context) {
 	if u.pairID == "" {
 		ui.Text(c, u.t("settings.pairing_join_hint")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 		ui.Text(c, u.t("settings.sync_url")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
-		ui.TextInput(c, &u.syncURLDraft).AlignSelf(ui.Stretch).Height(28).Placeholder("https://sync.example.com")
+		ui.TextInput(c, &u.syncURLDraft).AlignSelf(ui.Stretch).Height(28).
+			Label(u.t("settings.sync_url")).Placeholder("https://sync.example.com")
 		ui.Text(c, u.t("settings.pairing_code")).FontSize(10).Bold().TextColor(c.Theme().TextMuted)
 		row := ui.Row(c).AlignSelf(ui.Stretch).Gap(8)
 		row.Children(func() {
-			in := ui.TextInput(c, &u.pairJoinCode).Height(28).Grow(1).Placeholder(u.t("settings.pairing_code"))
+			in := ui.TextInput(c, &u.pairJoinCode).Height(28).Grow(1).
+				Label(u.t("settings.pairing_code")).Placeholder(u.t("settings.pairing_code"))
 			in.OnSubmit(func() { u.startPairingJoin() })
-			if ui.Button(c, u.t("settings.pairing_join_action")).Disabled(u.pairBusy).Clicked() {
+			if ui.PrimaryButton(c, u.t("settings.pairing_join_action")).Disabled(u.pairBusy).Clicked() {
 				u.startPairingJoin()
 			}
 			if ui.Button(c, u.t("settings.pairing_cancel")).Disabled(u.pairBusy).Clicked() {

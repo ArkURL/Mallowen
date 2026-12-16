@@ -1,6 +1,6 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-16。当前 main 在 `5b79c4c`，本地与 `origin/main` 同步；工作区有未提交改动：日历（即将到来）视图美化与平铺修复、默认到期时间改为 08:00、任务提醒简化为提前量选项、新增 `cmd/mallowen/upcoming_test.go`。
+> 更新于 2026-12-16。最近已提交 `3c63356`（日历/提醒/本地化）；本轮改动：同步设置 UX 与文档链接、中英双语 `docs/sync-guide.md`、应用内图标（设置关于/加载页，设置左上角品牌区已移除）、设置窗口默认宽度 1040 与配色卡片等宽不换行、提醒 `todoByID` 修复、错误本地化。提交后工作区保持干净。
 
 ## 1. 项目一句话
 
@@ -12,6 +12,7 @@ Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo
 - 共享协议模块：`protocol/`（`github.com/arkurl/mallowen-protocol`，根 `go.mod` 用本地 `replace` 指向 `./protocol`，仅依赖标准库）
 - 同步协议契约：`docs/sync-server-v1.md`（改动协议时同步更新它）
 - 运维文档：`docs/sync-server.md`
+- 同步设置与服务器部署指南（中英双语）：`docs/sync-guide.md`
 
 ## 2. 快速上手
 
@@ -49,10 +50,13 @@ GIT_TERMINAL_PROMPT=0 \
 | --- | --- |
 | cmd/mallowen/main_desktop.go | 主窗口、侧边栏、outline 行、日历视图 `upcomingBody`、拖拽（todo_drag.go）、状态字段 `uiApp` |
 | internal/app/view.go | 视图定义 `ViewMode`（`Flat()` 控制是否平铺）、`visible` 过滤、`endOfDay`/`startOfDay`/`defaultDue`（默认到期 08:00） |
-| cmd/mallowen/sync_settings.go | 同步设置页（状态卡、手动表单、自动同步调度、重试、token 清理、侧边栏 `syncFooter`） |
-| cmd/mallowen/pairing_settings.go | 配对界面与轮询（发起方 / 加入方） |
-| cmd/mallowen/device_settings.go | 已配对设备列表、刷新、撤销 |
-| cmd/mallowen/settings_view.go | 设置导航与通用布局（settingsHeader/Group/Row），打开同步页时调用 `prepareSyncSection` |
+| cmd/mallowen/sync_settings.go | 同步设置页（状态卡、新手引导、手动表单、自动同步调度、重试、token 清理、侧边栏 `syncFooter`） |
+| cmd/mallowen/pairing_settings.go | 配对界面与轮询（发起方 / 加入方、配对码有效期） |
+| cmd/mallowen/device_settings.go | 已配对设备列表、刷新、撤销、平台名展示 `platformLabel` |
+| cmd/mallowen/settings_view.go | 设置导航与通用布局（settingsHeader/Group/Row），打开同步页时调用 `prepareSyncSection`；默认窗口 1040×700，配色卡片等宽不换行 |
+| cmd/mallowen/app_icon.go / resources/embed.go | 内嵌 `resources/icon.png` 并提供应用内图标（关于页/加载页/设置品牌区曾用，左上角品牌区已按要求移除） |
+| cmd/mallowen/localized_errors.go | `errorText` 把常见应用层/同步错误映射到中英文文案 |
+| cmd/mallowen/main_desktop.go | 主窗口、侧边栏、outline 行、日历视图 `upcomingBody`、拖拽（todo_drag.go）、状态字段 `uiApp` |
 | internal/app/app.go | App 数据模型与 CRUD、`Reload`、`MergeInboxes`、`ReparentTodo`、`MoveTodoBeside` 等 |
 | internal/app/sync.go | 客户端同步主循环 `SyncOnce` / `SyncExchange`、附件同步 `syncBlobs` |
 | internal/app/snapshot.go | 同步快照的编解码、bootstrap、410 恢复、按需上传 |
@@ -82,7 +86,18 @@ GIT_TERMINAL_PROMPT=0 \
 - 数据范围：`App.visible` 中 `ViewUpcoming` 只包含 `due > 今天结束 && due < 今天结束 + 7 天`；**今天到期和逾期任务不在日历视图**，归 Today 视图（`ViewToday` 包含 `due <= 今天结束`）。`upcomingDays()` 同样从明天开始生成 7 天。
 - 日历视图内全天任务不显示日期 chip，有具体时间的任务只显示时间 chip；行内不再按层级缩进。
 - 默认到期时间：未设置具体时间时默认取当天 **08:00**（`internal/app/view.go` 与 `cmd/mallowen/main_desktop.go` 的 `defaultDue`）。Today 快速添加取今天 08:00；Upcoming 快速添加未选中日期时取明天 08:00；选中日期时 `QuickDue = dayDue(day)`。旧数据里的 23:59:59 仍被 `allDayDue` 识别为全天，避免显示成 23:59；在详情里改日期时 `dueOnDate` 会把全天值归一到新日期 08:00，已有明确时间则保留。相关测试：`cmd/mallowen/upcoming_test.go`、`internal/app/app_test.go`（`TestQuickAddDefaultDueIsEightAM`）、`cmd/mallowen/date_test.go`（`TestDueOnDateDefaultsToEightAM`）。
-- 任务提醒：详情页不再用日期+时间两个输入，而是固定提前量下拉（准时 / 提前 5 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 1 天，`reminderLeadOptions`），下拉下方显示实际提醒时间（`app.reminder_at`）；设置页的默认提前量复用同一组选项。有到期时间时 `fire_at = due - lead`，改日期/时间会联动重算；没有到期时间时固定为当前时间一小时后；算出的时间已过也回退到当前时间一小时后（`reminderFireAt`）。行内提醒 chip 始终显示具体时间（`reminderLabel`），不按全天隐藏。相关测试：`cmd/mallowen/date_test.go`（`TestReminderFireAt`）。
+- 任务提醒：详情页不再用日期+时间两个输入，而是固定提前量下拉（准时 / 提前 5 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 1 天，`reminderLeadOptions`），下拉下方显示实际提醒时间（`app.reminder_at`）；设置页的默认提前量复用同一组选项。有到期时间时 `fire_at = due - lead`，改日期/时间会联动重算；没有到期时间时固定为当前时间一小时后；算出的时间已过也回退到当前时间一小时后（`reminderFireAt`）。行内提醒 chip 始终显示具体时间（`reminderLabel`），不按全天隐藏。`todoByID` 会在 `AllTodos` 中查找任务，避免任务移出当前视图后重算提醒时误判为无日期。相关测试：`cmd/mallowen/date_test.go`、`cmd/mallowen/reminder_test.go`。
+
+### 界面：同步设置与配对
+
+- 同步设置页顶部标题下方有文档链接（`settings.sync_guide_link` → `syncGuideURL`，打开 `docs/sync-guide.md` 的 GitHub 地址）。
+- 未配置同步时显示三步「开始同步」引导（部署服务器 → 第一台设备手动连接 → 其他设备用配对码加入）；点击「手动连接」或「用配对码加入」后隐藏引导，聚焦对应表单。
+- 同步状态卡：状态/说明/待推送/错误/通知在上，操作按钮独立一行；主操作（立即同步、用配对码加入、保存并连接、确认配对）用 `ui.PrimaryButton`。未配置时的校验错误也会在状态卡中显示。
+- 配对面板显示 8 位配对码、二维码、有效期（`settings.pairing_expires`）、等待/确认状态；6 位安全校验码需两台设备核对后由发起方确认。
+- 已配对设备列表显示友好平台名（`platformLabel`：darwin/macos→macOS 等）；撤销其他设备会轮换工作区密钥。
+- 未配置同步时侧边栏底部 `syncFooter` 隐藏；配置后显示状态与待推送数，点击打开同步设置。
+- 设置窗口默认 `1040×700`（最小 760）；配色主题 5 张卡片等宽 `Grow(1)`、不 Wrap，在 1040/980/760 宽度下保持一行（`TestPaletteCardsStayOnOneRow`）。
+- 同步使用与服务器部署的完整中英双语指引在 `docs/sync-guide.md`。
 
 ### 客户端流程
 
@@ -203,10 +218,13 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 - `internal/e2ee/e2ee.go`: `Keyring`、`Seal`/`OpenKeyring`、`Encrypt`/`Decrypt`、`BlobKey`
 - `cmd/mallowen/sync_keys.go`: `deviceKey`、`ensureKeyring`、`newSyncClient`、`refreshWorkspaceKey`、`rotateWorkspaceKey`
 - `internal/syncer/pairing.go`: `SAS`
-- `cmd/mallowen/sync_settings.go`: `syncConfigured`、`loadSyncToken`、`scheduleSync`、`watchLocalChanges`、`startSync`、`finishSync`、`syncFailed`、`scheduleRetry`、`syncNow`、`saveSyncConfig`、`disconnectSync`、`detachSyncAfterDataChange`、`forgetSyncToken`、`syncStatus`、`settingsSync`、`syncHero`、`syncManualGroup`、`prepareSyncSection`、`syncFooter`
+- `cmd/mallowen/sync_settings.go`: `syncConfigured`、`loadSyncToken`、`scheduleSync`、`watchLocalChanges`、`startSync`、`finishSync`、`syncFailed`、`scheduleRetry`、`syncNow`、`saveSyncConfig`、`disconnectSync`、`detachSyncAfterDataChange`、`forgetSyncToken`、`syncStatus`、`settingsSync`、`syncGuide`、`syncHero`、`syncManualGroup`、`prepareSyncSection`、`syncFooter`
 - `cmd/mallowen/pairing_settings.go`: `startPairingHost`、`startPairingJoin`、`confirmPairingHost`、`cancelPairingHost`、`pairingURI`、`pairingQR`、`refreshPairQR`、`pairingGroup`、`pairingPanel`
-- `cmd/mallowen/device_settings.go`: `loadDevices`、`startRenameDevice`、`saveDeviceName`、`revokeDevice`、`deviceGroup`
-- `cmd/mallowen/settings_view.go`: `settingsNav`、`openSettings`、`settingsHeader`、`settingsGroup`、`settingsRow`
+- `cmd/mallowen/device_settings.go`: `loadDevices`、`startRenameDevice`、`saveDeviceName`、`revokeDevice`、`deviceGroup`、`platformLabel`、`deviceMeta`
+- `cmd/mallowen/settings_view.go`: `settingsNav`、`openSettings`、`settingsHeader`、`settingsGroup`、`settingsRow`、`appIconView`
+- `cmd/mallowen/app_icon.go`: `appIcon`
+- `cmd/mallowen/localized_errors.go`: `errorText`
+- `cmd/mallowen/main_desktop.go`: `todoByID`、`reminderFireAt`、`reminderLeadFor`、`reminderLabel`、`fail`
 
 服务端：
 - `internal/relay/server.go`: `snapshot`/`getSnapshot`/`putSnapshot`、`blob`/`putBlob`/`getBlob`/`retainBlobs`、`ops` 的 `push`/`pull`（410 判断）、`pairings`、`devices`、`workspaceKey`、`authenticate`（限流入口）
@@ -218,6 +236,7 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 ## 9. 最近提交
 
 ```text
+3c63356 feat: refine calendar, reminders, and localization
 5b79c4c docs: add app icon and update README status
 04f364d chore: ignore local agent notes in docker context
 3500451 docs: remove third-party reference mentions

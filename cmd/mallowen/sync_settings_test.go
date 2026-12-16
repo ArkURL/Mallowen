@@ -269,8 +269,8 @@ func TestSyncSettingsView(t *testing.T) {
 	styleTester(tt)
 	tt.Frame()
 
-	// Disconnected: the state and the two ways to connect.
-	for _, key := range []string{"app.local_only", "settings.sync_off_hint", "settings.pairing_join", "settings.sync_manual"} {
+	// Disconnected: the state, onboarding guide, and the two ways to connect.
+	for _, key := range []string{"app.local_only", "settings.sync_off_hint", "settings.sync_guide_link", "settings.sync_guide_title", "settings.sync_guide_step1", "settings.pairing_join", "settings.sync_manual"} {
 		if !tt.HasText(u.t(key)) {
 			t.Fatalf("disconnected sync settings missing %q: %q", key, tt.Texts())
 		}
@@ -279,11 +279,20 @@ func TestSyncSettingsView(t *testing.T) {
 	// The server form is one click away.
 	u.syncManual = true
 	tt.Frame()
-	for _, key := range []string{"settings.sync_url", "settings.sync_token", "settings.sync_save", "settings.sync_manual_hide"} {
+	for _, key := range []string{"settings.sync_url", "settings.sync_token", "settings.sync_save", "settings.sync_manual_hide", "settings.sync_manual_help"} {
 		if !tt.HasText(u.t(key)) {
 			t.Fatalf("manual sync settings missing %q: %q", key, tt.Texts())
 		}
 	}
+
+	// Validation errors show up while disconnected too.
+	u.syncURLDraft = ""
+	u.saveSyncConfig()
+	tt.Frame()
+	if !tt.HasText(u.t("settings.sync_url_required")) {
+		t.Fatalf("sync validation error missing: %q", tt.Texts())
+	}
+	u.syncError = ""
 
 	// Connected: sync actions and pairing live on one screen.
 	u.syncManual = false
@@ -302,6 +311,23 @@ func TestSyncSettingsView(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(u.t("settings.sync_revoked_hint")) {
 		t.Fatalf("revoked hint missing: %q", tt.Texts())
+	}
+}
+
+func TestPlatformLabel(t *testing.T) {
+	cases := map[string]string{
+		"darwin":  "macOS",
+		"macos":   "macOS",
+		"windows": "Windows",
+		"linux":   "Linux",
+		"ios":     "iOS",
+		"android": "Android",
+		"plan9":   "plan9",
+	}
+	for in, want := range cases {
+		if got := platformLabel(in); got != want {
+			t.Fatalf("platformLabel(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
