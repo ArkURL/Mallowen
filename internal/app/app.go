@@ -252,7 +252,7 @@ func (a *App) syncReminders(ctx context.Context) {
 		})
 	}
 	if err := a.reminderSvc.Sync(ctx, items); err != nil {
-		a.Status = "Reminder: " + err.Error()
+		a.Status = "app.reminder_error"
 	}
 }
 
@@ -429,12 +429,12 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	var due int64
 	switch a.View {
 	case ViewToday:
-		due = endOfDay(now).UnixMicro()
+		due = defaultDue(now).UnixMicro()
 	case ViewUpcoming:
 		if !a.QuickDue.IsZero() {
 			due = a.QuickDue.UnixMicro()
 		} else {
-			due = endOfDay(now).AddDate(0, 0, 1).UnixMicro()
+			due = defaultDue(now.AddDate(0, 0, 1)).UnixMicro()
 		}
 	}
 	if due != 0 {

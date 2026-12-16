@@ -22,7 +22,7 @@ const (
 )
 
 func (v ViewMode) Flat() bool {
-	return v == ViewToday || v == ViewCompleted || v == ViewSearch
+	return v == ViewToday || v == ViewUpcoming || v == ViewCompleted || v == ViewSearch
 }
 
 // endOfDay returns the last second of t's local day.
@@ -35,6 +35,12 @@ func endOfDay(t time.Time) time.Time {
 func startOfDay(t time.Time) time.Time {
 	y, m, d := t.Date()
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
+}
+
+// defaultDue returns the default due time (08:00 local) on t's day.
+func defaultDue(t time.Time) time.Time {
+	y, m, d := t.Date()
+	return time.Date(y, m, d, 8, 0, 0, 0, t.Location())
 }
 
 // visible reports whether a todo belongs to the view, including completed

@@ -143,7 +143,7 @@ func (u *uiApp) pairingFailed(err error) {
 	case errors.As(err, &api) && (api.StatusCode == http.StatusUnauthorized || api.StatusCode == http.StatusForbidden):
 		u.pairError = u.t("settings.pairing_auth")
 	default:
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 	}
 }
 
@@ -158,16 +158,16 @@ func (u *uiApp) startPairingHost() {
 	url := strings.TrimSpace(u.app.Settings.SyncURL)
 	client, err := syncer.NewClient(url, u.syncToken)
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	dk, err := u.deviceKey()
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	if _, err := u.ensureKeyring(); err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	key := dk.Public
@@ -278,12 +278,12 @@ func (u *uiApp) confirmPairingHost() {
 	}
 	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	ring, err := u.loadKeyring()
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	if ring == nil {
@@ -294,7 +294,7 @@ func (u *uiApp) confirmPairingHost() {
 	if u.pairClaimerKey != "" {
 		envelope, err = ring.Seal(u.pairClaimerKey)
 		if err != nil {
-			u.pairError = err.Error()
+			u.pairError = u.errorText(err)
 			return
 		}
 	}
@@ -340,12 +340,12 @@ func (u *uiApp) startPairingJoin() {
 	}
 	client, err := syncer.NewClient(url, "")
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	dk, err := u.deviceKey()
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return
 	}
 	key := dk.Public
@@ -431,20 +431,20 @@ func (u *uiApp) applyPairingCompleted(done protocol.PairingCompleted) bool {
 	}
 	dk, err := u.deviceKey()
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return false
 	}
 	ring, err := e2ee.OpenKeyring(done.KeyEnvelope, dk.Private)
 	if err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return false
 	}
 	if err := u.saveKeyring(ring); err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return false
 	}
 	if err := u.secrets.Set(syncTokenKey, done.Token); err != nil {
-		u.pairError = err.Error()
+		u.pairError = u.errorText(err)
 		return false
 	}
 	u.syncToken = done.Token

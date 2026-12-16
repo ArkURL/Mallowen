@@ -144,7 +144,7 @@ func (u *uiApp) startSync() {
 	}
 	client, err := u.newSyncClient(url, u.syncToken)
 	if err != nil {
-		u.syncError = err.Error()
+		u.syncError = u.errorText(err)
 		return
 	}
 	u.syncBusy = true
@@ -180,9 +180,9 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 		if result.Pulled > 0 || result.Adopted {
 			ctx := context.Background()
 			if err := u.app.Reload(ctx); err != nil {
-				u.syncError = err.Error()
+				u.syncError = u.errorText(err)
 			} else if err := u.app.MergeInboxes(ctx); err != nil {
-				u.syncError = err.Error()
+				u.syncError = u.errorText(err)
 			}
 		}
 	}
@@ -212,7 +212,7 @@ func (u *uiApp) syncFailed(err error) {
 		u.forgetSyncToken()
 		return
 	}
-	u.syncError = err.Error()
+	u.syncError = u.errorText(err)
 	u.scheduleRetry()
 }
 
@@ -254,7 +254,7 @@ func (u *uiApp) rebuildSnapshot() {
 	}
 	client, err := u.newSyncClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
 	if err != nil {
-		u.syncError = err.Error()
+		u.syncError = u.errorText(err)
 		return
 	}
 	u.syncBusy = true
@@ -268,7 +268,7 @@ func (u *uiApp) rebuildSnapshot() {
 		if err := u.refreshWorkspaceKey(ctx, client); err != nil {
 			u.updateUI(func() {
 				u.syncBusy = false
-				u.syncError = err.Error()
+				u.syncError = u.errorText(err)
 				if u.win != nil {
 					u.win.Invalidate()
 				}
@@ -282,7 +282,7 @@ func (u *uiApp) rebuildSnapshot() {
 		u.updateUI(func() {
 			u.syncBusy = false
 			if err != nil {
-				u.syncError = err.Error()
+				u.syncError = u.errorText(err)
 			} else {
 				u.syncNotice = u.t("settings.sync_snapshot_done")
 			}
@@ -389,7 +389,7 @@ func (u *uiApp) saveSyncConfig() {
 		candidate = u.syncToken
 	}
 	if _, err := syncer.NewClient(url, candidate); err != nil {
-		u.syncError = err.Error()
+		u.syncError = u.errorText(err)
 		return
 	}
 	oldURL := strings.TrimSpace(u.app.Settings.SyncURL)
@@ -402,7 +402,7 @@ func (u *uiApp) saveSyncConfig() {
 			return
 		}
 		if err := u.app.RebaseSync(context.Background()); err != nil {
-			u.syncError = err.Error()
+			u.syncError = u.errorText(err)
 			return
 		}
 		if u.secrets != nil {
@@ -419,14 +419,14 @@ func (u *uiApp) saveSyncConfig() {
 			return
 		}
 		if err := u.secrets.Set(syncTokenKey, token); err != nil {
-			u.syncError = err.Error()
+			u.syncError = u.errorText(err)
 			return
 		}
 		u.syncToken = token
 		u.syncTokenDraft = ""
 	}
 	if _, err := syncer.NewClient(url, u.syncToken); err != nil {
-		u.syncError = err.Error()
+		u.syncError = u.errorText(err)
 		return
 	}
 	u.app.Settings.SyncURL = url
@@ -458,7 +458,7 @@ func (u *uiApp) disconnectSync() {
 		return
 	}
 	if err := u.app.RebaseSync(context.Background()); err != nil {
-		u.syncError = err.Error()
+		u.syncError = u.errorText(err)
 		return
 	}
 	if u.secrets != nil {
@@ -647,8 +647,12 @@ func (u *uiApp) prepareSyncSection() {
 }
 
 // syncFooter is the sidebar's short sync state. Clicking it opens the sync
-// settings.
+// settings. It is hidden while the app is local-only, since sync is an
+// optional feature and the settings page already explains it.
 func (u *uiApp) syncFooter(c *ui.Context) {
+	if !u.syncConfigured() && !u.syncAuth && !u.syncBusy {
+		return
+	}
 	status := u.syncStatus()
 	tone := u.syncColor(c, status.tone)
 	row := ui.Row(c).Padding(0, 8, 4, 8).Gap(7).Radius(6).Cursor(ui.CursorPointer)

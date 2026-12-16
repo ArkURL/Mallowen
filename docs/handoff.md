@@ -1,6 +1,6 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-15。当前 main 在 `7ba50e2`，本地与 `origin/main` 同步，工作区干净。
+> 更新于 2026-12-16。当前 main 在 `5b79c4c`，本地与 `origin/main` 同步；工作区有未提交改动：日历（即将到来）视图美化与平铺修复、默认到期时间改为 08:00、任务提醒简化为提前量选项、新增 `cmd/mallowen/upcoming_test.go`。
 
 ## 1. 项目一句话
 
@@ -28,7 +28,10 @@ export GOMODCACHE="$HOME/go/pkg/mod"
 ```sh
 go test ./... -count=1                      # 根模块全部测试（当前全绿）
 (cd protocol && go test ./... -count=1)     # 共享协议模块测试（嵌套 module 不包含在 ./... 中）
+go vet ./...
 go build ./...                              # 全部包编译
+go tool mygo dev                            # 启动开发版 App 并监听文件变化（预览界面用）
+MALLOWEN_PREVIEW=1 go test ./cmd/mallowen -run TestPreview -count=1   # 渲染界面预览到 /tmp/mallowen-*.png
 go tool mygo build -platform darwin/arm64 -skip-dmg   # 构建 App，产物在 dist/darwin-arm64/Mallowen.app
 go build -o /tmp/mallowen-sync ./cmd/mallowen-sync    # 构建 relay
 ```
@@ -44,7 +47,8 @@ GIT_TERMINAL_PROMPT=0 \
 
 | 位置 | 作用 |
 | --- | --- |
-| cmd/mallowen/main_desktop.go | 主窗口、侧边栏、outline 行、拖拽（todo_drag.go）、状态字段 `uiApp` |
+| cmd/mallowen/main_desktop.go | 主窗口、侧边栏、outline 行、日历视图 `upcomingBody`、拖拽（todo_drag.go）、状态字段 `uiApp` |
+| internal/app/view.go | 视图定义 `ViewMode`（`Flat()` 控制是否平铺）、`visible` 过滤、`endOfDay`/`startOfDay`/`defaultDue`（默认到期 08:00） |
 | cmd/mallowen/sync_settings.go | 同步设置页（状态卡、手动表单、自动同步调度、重试、token 清理、侧边栏 `syncFooter`） |
 | cmd/mallowen/pairing_settings.go | 配对界面与轮询（发起方 / 加入方） |
 | cmd/mallowen/device_settings.go | 已配对设备列表、刷新、撤销 |
@@ -70,6 +74,15 @@ GIT_TERMINAL_PROMPT=0 \
 | reference/ | 只读参考目录，被 gitignore 和 .dockerignore 排除，不要修改，也不要复制其中代码 |
 
 ## 4. 同步系统现状（最重要）
+
+### 界面：日历（即将到来）视图与默认到期时间
+
+- 视图模式在 `internal/app/view.go` 的 `ViewMode`；`Flat()` 返回 true 的视图（Today / Upcoming / Completed / Search）按平铺列表渲染，不显示大纲缩进和展开箭头，并显示项目标签。日历视图已纳入 `Flat()`，父子任务左对齐。
+- `upcomingBody`（`cmd/mallowen/main_desktop.go`）顶部是 7 天日期条（明天起 7 天），每张日期卡有选中态、任务数量胶囊；下方每天一张圆角卡片，卡片内任务行铺满宽度、直角背景，由卡片圆角裁剪。
+- 数据范围：`App.visible` 中 `ViewUpcoming` 只包含 `due > 今天结束 && due < 今天结束 + 7 天`；**今天到期和逾期任务不在日历视图**，归 Today 视图（`ViewToday` 包含 `due <= 今天结束`）。`upcomingDays()` 同样从明天开始生成 7 天。
+- 日历视图内全天任务不显示日期 chip，有具体时间的任务只显示时间 chip；行内不再按层级缩进。
+- 默认到期时间：未设置具体时间时默认取当天 **08:00**（`internal/app/view.go` 与 `cmd/mallowen/main_desktop.go` 的 `defaultDue`）。Today 快速添加取今天 08:00；Upcoming 快速添加未选中日期时取明天 08:00；选中日期时 `QuickDue = dayDue(day)`。旧数据里的 23:59:59 仍被 `allDayDue` 识别为全天，避免显示成 23:59；在详情里改日期时 `dueOnDate` 会把全天值归一到新日期 08:00，已有明确时间则保留。相关测试：`cmd/mallowen/upcoming_test.go`、`internal/app/app_test.go`（`TestQuickAddDefaultDueIsEightAM`）、`cmd/mallowen/date_test.go`（`TestDueOnDateDefaultsToEightAM`）。
+- 任务提醒：详情页不再用日期+时间两个输入，而是固定提前量下拉（准时 / 提前 5 分钟 / 10 分钟 / 30 分钟 / 1 小时 / 1 天，`reminderLeadOptions`），下拉下方显示实际提醒时间（`app.reminder_at`）；设置页的默认提前量复用同一组选项。有到期时间时 `fire_at = due - lead`，改日期/时间会联动重算；没有到期时间时固定为当前时间一小时后；算出的时间已过也回退到当前时间一小时后（`reminderFireAt`）。行内提醒 chip 始终显示具体时间（`reminderLabel`），不按全天隐藏。相关测试：`cmd/mallowen/date_test.go`（`TestReminderFireAt`）。
 
 ### 客户端流程
 
@@ -132,9 +145,9 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 - App 层不依赖 UI：`newTestApp(t)`（`internal/app/export_test.go`）、`newTestAppWithAttachments`（`internal/app/data_backup_test.go`）；跨设备同步测试见 `internal/app/sync_e2e_test.go`、`snapshot_test.go`、`inbox_sync_test.go`、`sync_blob_retain_test.go`。
 - relay 测试 helper：`newTestRelay(t, maxBlob)`（`internal/relay/server_test.go`）、`newBlobRelay`、`newLimitedRelay`、`newSyncRelay`（`cmd/mallowen/sync_settings_test.go`）。
 - **UI 截图预览工作流**（改界面时常用）：
-  1. 在 `cmd/mallowen/` 临时写 `tmp_*_test.go`（带 `//go:build darwin || windows || linux`），用 `previewUI(t)` 拿无头 `uiApp`，`ui.NewTester(u.settingsView, 980, 780)`，`styleTester(tt)`，`tt.Frame()`，`savePreview(t, tt, "/tmp/xxx.png")`；
+  1. 直接运行 `MALLOWEN_PREVIEW=1 go test ./cmd/mallowen -run TestPreview -count=1`，会渲染主界面、设置页、日历视图（浅色/深色/选中日期）到 `/tmp/mallowen-*.png`；
   2. 用 ViewImage 看 PNG（注意 ViewImage 只接受 image_path）；
-  3. 测试跑完记得删掉临时文件。
+  3. 也可以临时写 `tmp_*_test.go`（带 `//go:build darwin || windows || linux`），用 `previewUI(t)` 拿无头 `uiApp`，`ui.NewTester(u.previewView, 1340, 840)`，`styleTester(tt)`，`tt.Frame()`，`savePreview(t, tt, "/tmp/xxx.png")`；测试跑完记得删掉临时文件。
   `previewUI` 里 `u.win == nil`，所以 `pairingGo`/`updateUI` 同步执行、网络请求要小心（不要把真实网络调用放进渲染路径，`settingsSync` 里的设备自动加载用 `u.win != nil` 做了保护）。
 - 捕获用户操作的测试写法参考 `cmd/mallowen/sync_settings_test.go`、`todo_drag_test.go`（`tt.Move/Press/Release`、`tt.Find`、`tt.HasText`）。
 - 同步设置页测试：`TestSyncSettingsView` 会检查未连接/手动/已连接/失效四种状态下的文案。
@@ -177,6 +190,11 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 
 ## 8. 重要函数索引
 
+界面与视图：
+- `internal/app/view.go`: `ViewMode.Flat`、`visible`、`endOfDay`、`startOfDay`、`defaultDue`
+- `internal/app/app.go`: `AddTodo`（按视图设置默认到期时间 08:00）
+- `cmd/mallowen/main_desktop.go`: `upcomingBody`、`upcomingDays`、`dayDue`、`dayStart`、`defaultDueToday`、`allDayDue`、`dueLabel`、`clockLabel`、`rowBody`
+
 同步：
 - `internal/app/sync.go`: `SyncOnce`、`SyncExchange`、`syncBlobs`
 - `internal/app/snapshot.go`: `bootstrapSnapshot`、`adoptSnapshot`、`uploadSnapshot`、`applySnapshot`、`encodeSnapshot`/`decodeSnapshot`
@@ -200,6 +218,11 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 ## 9. 最近提交
 
 ```text
+5b79c4c docs: add app icon and update README status
+04f364d chore: ignore local agent notes in docker context
+3500451 docs: remove third-party reference mentions
+26f8d0f docs: remove personal home paths
+a114dc6 feat: extract shared protocol module and complete sync hardening
 7ba50e2 feat: add relay deployment and automatic backups
 7e36608 feat: harden sync and simplify the sync settings
 6129c9d feat: bootstrap new devices from sync snapshots

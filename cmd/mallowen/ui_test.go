@@ -67,6 +67,31 @@ func TestUpcomingAndActivityRender(t *testing.T) {
 		t.Fatalf("activity texts: %q", at.Texts())
 	}
 }
+func TestActivityProjectFilterUsesLocalizedInbox(t *testing.T) {
+	u := previewUI(t)
+	var inboxID string
+	for _, p := range u.app.Projects {
+		if isInboxProjectName(p.Name) {
+			inboxID = p.ID
+			break
+		}
+	}
+	if inboxID == "" {
+		t.Fatal("preview has no Inbox project")
+	}
+	u.activityProject = inboxID
+	u.loadActivity()
+	at := ui.NewTester(u.activityView, 560, 660)
+	styleTester(at)
+	at.Frame()
+	if !at.HasText(u.t("app.inbox")) {
+		t.Fatalf("activity filter is missing the localized Inbox: %q", at.Texts())
+	}
+	if at.HasText("Inbox") {
+		t.Fatalf("activity filter still shows raw Inbox: %q", at.Texts())
+	}
+}
+
 func TestSettingsLoadingView(t *testing.T) {
 	u := previewUI(t)
 	u.settingsLoading = true

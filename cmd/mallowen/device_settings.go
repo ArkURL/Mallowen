@@ -28,7 +28,7 @@ func (u *uiApp) loadDevices() {
 	}
 	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
 	if err != nil {
-		u.devicesError = err.Error()
+		u.devicesError = u.errorText(err)
 		return
 	}
 	u.devicesBusy = true
@@ -38,7 +38,7 @@ func (u *uiApp) loadDevices() {
 		u.updateUI(func() {
 			u.devicesBusy = false
 			if err != nil {
-				u.devicesError = err.Error()
+				u.devicesError = u.errorText(err)
 				return
 			}
 			u.devices = make([]pairedDevice, 0, len(list.Devices))
@@ -67,7 +67,7 @@ func (u *uiApp) revokeDevice(device pairedDevice) {
 	}
 	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
 	if err != nil {
-		u.devicesError = err.Error()
+		u.devicesError = u.errorText(err)
 		return
 	}
 	id := device.ID
@@ -84,7 +84,7 @@ func (u *uiApp) revokeDevice(device pairedDevice) {
 		u.updateUI(func() {
 			u.devicesBusy = false
 			if err != nil {
-				u.devicesError = err.Error()
+				u.devicesError = u.errorText(err)
 			}
 			if rotated {
 				u.app.ResetBlobCache()
@@ -122,7 +122,7 @@ func (u *uiApp) saveDeviceName(device pairedDevice) {
 	}
 	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
 	if err != nil {
-		u.devicesError = err.Error()
+		u.devicesError = u.errorText(err)
 		return
 	}
 	id := device.ID
@@ -133,7 +133,7 @@ func (u *uiApp) saveDeviceName(device pairedDevice) {
 		u.updateUI(func() {
 			u.devicesBusy = false
 			if err != nil {
-				u.devicesError = err.Error()
+				u.devicesError = u.errorText(err)
 				return
 			}
 			u.cancelRenameDevice()

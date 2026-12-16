@@ -179,7 +179,7 @@ func (u *uiApp) activityView(c *ui.Context) {
 			names := []string{u.t("app.all_projects")}
 			ids := []string{""}
 			for _, p := range u.app.Projects {
-				names = append(names, p.Name)
+				names = append(names, u.projectLabel(p))
 				ids = append(ids, p.ID)
 			}
 			selected := names[0]
@@ -265,6 +265,9 @@ func (u *uiApp) activityRow(c *ui.Context, item app.Activity) {
 			line := item.Title
 			if line == "" {
 				line = u.t("act.unknown")
+			}
+			if (item.Kind == app.ActivityProject || item.Kind == app.ActivityProjectDelete) && isInboxProjectName(line) {
+				line = u.t("app.inbox")
 			}
 			if item.DetailAt > 0 {
 				at := time.UnixMicro(item.DetailAt)

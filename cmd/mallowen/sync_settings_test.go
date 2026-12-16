@@ -305,6 +305,16 @@ func TestSyncSettingsView(t *testing.T) {
 	}
 }
 
+func TestSyncFooterHiddenWhenLocalOnly(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.syncFooter, 260, 40)
+	styleTester(tt)
+	tt.Frame()
+	if len(tt.Texts()) != 0 {
+		t.Fatalf("local-only footer should be hidden, got %q", tt.Texts())
+	}
+}
+
 func TestSyncFooterShowsPendingCount(t *testing.T) {
 	u := previewUI(t)
 	u.app.Settings.SyncURL = "https://sync.example.com"

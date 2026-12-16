@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/arkurl/Mallowen/internal/settings"
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
@@ -104,4 +105,40 @@ func TestQuickAddUsesDefaultProject(t *testing.T) {
 	if todo == nil || todo.ProjectID != work {
 		t.Fatalf("todo project = %+v, want %q", todo, work)
 	}
+}
+
+func TestQuickAddDefaultDueIsEightAM(t *testing.T) {
+	ctx := context.Background()
+	a := newTestApp(t)
+	if err := a.OpenView(ctx, ViewToday); err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.AddTodo(ctx, "today task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := time.UnixMicro(a.Todo(id).DueAt)
+	now := time.Now()
+	if !sameLocalDay(due, now) || due.Hour() != 8 || due.Minute() != 0 {
+		t.Fatalf("today due = %s, want today 08:00", due)
+	}
+	if err := a.OpenView(ctx, ViewUpcoming); err != nil {
+		t.Fatal(err)
+	}
+	a.QuickDue = time.Time{}
+	id, err = a.AddTodo(ctx, "tomorrow task", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	due = time.UnixMicro(a.Todo(id).DueAt)
+	tomorrow := now.AddDate(0, 0, 1)
+	if !sameLocalDay(due, tomorrow) || due.Hour() != 8 || due.Minute() != 0 {
+		t.Fatalf("upcoming due = %s, want tomorrow 08:00", due)
+	}
+}
+
+func sameLocalDay(a, b time.Time) bool {
+	ay, am, ad := a.Local().Date()
+	by, bm, bd := b.Local().Date()
+	return ay == by && am == bm && ad == bd
 }

@@ -408,19 +408,21 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
-		leadOptions := []int{0, 10, 60, 1440}
-		leadLabels := []string{u.t("settings.lead_0"), u.t("settings.lead_10"), u.t("settings.lead_60"), u.t("settings.lead_1440")}
-		leadIdx := 1
-		for i, v := range leadOptions {
-			if v == s.ReminderLead {
-				leadIdx = i
-			}
+		leadNames := make([]string, len(reminderLeadOptions))
+		for i, v := range reminderLeadOptions {
+			leadNames[i] = u.reminderLeadLabel(v)
 		}
+		selected := u.reminderLeadLabel(s.ReminderLead)
 		u.settingsRow(c, u.t("settings.reminder_lead"), u.t("settings.reminder_lead_desc"), func() {
-			u.segmented(c, leadLabels, &leadIdx, func() {
-				u.app.Settings.ReminderLead = leadOptions[leadIdx]
+			if ui.Select(c, &selected, leadNames).Changed() {
+				for i, name := range leadNames {
+					if name == selected {
+						u.app.Settings.ReminderLead = reminderLeadOptions[i]
+						break
+					}
+				}
 				u.saveSettings()
-			})
+			}
 		})
 		u.settingsRow(c, u.t("settings.email"), "", func() {
 			ui.Text(c, u.t("settings.coming_soon")).FontSize(10.5).TextColor(c.Theme().TextMuted)
@@ -855,7 +857,7 @@ func (u *uiApp) importData() {
 
 func (u *uiApp) restoreData() {
 	path := u.openDialog(u.t("settings.restore"), []mygo.FileFilter{{
-		Name:       "Mallowen backup",
+		Name:       u.t("settings.backup_file"),
 		Extensions: []string{"zip", "db"},
 	}})
 	if path == "" {
@@ -902,7 +904,7 @@ func (u *uiApp) afterDataChange() {
 func (u *uiApp) backupData() {
 	name := "mallowen-backup-" + time.Now().Format("20060102-1504") + ".zip"
 	path := u.saveDialog(u.t("settings.backup"), name, []mygo.FileFilter{{
-		Name:       "Mallowen backup",
+		Name:       u.t("settings.backup_file"),
 		Extensions: []string{"zip"},
 	}})
 	if path == "" {

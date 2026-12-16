@@ -42,3 +42,32 @@ func TestDueLabel(t *testing.T) {
 		t.Errorf("12-hour: got %q", got)
 	}
 }
+
+func TestDueOnDateDefaultsToEightAM(t *testing.T) {
+	day := time.Date(2026, 12, 20, 0, 0, 0, 0, time.Local)
+	legacy := time.Date(2026, 12, 16, 23, 59, 0, 0, time.Local)
+	got := dueOnDate(legacy, legacy.AddDate(0, 0, 4))
+	if got.Hour() != 8 || got.Minute() != 0 || !sameDay(got, day) {
+		t.Fatalf("legacy all-day moved to %s, want %s 08:00", got, day.Format("2006-01-02"))
+	}
+	explicit := time.Date(2026, 12, 16, 15, 4, 0, 0, time.Local)
+	got = dueOnDate(explicit, explicit.AddDate(0, 0, 4))
+	if got.Hour() != 15 || got.Minute() != 4 || !sameDay(got, day) {
+		t.Fatalf("explicit time changed to %s", got)
+	}
+}
+
+func TestReminderFireAt(t *testing.T) {
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.Local)
+	if got := reminderFireAt(time.Time{}, 10, now); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("no due reminder = %s, want one hour from now", got)
+	}
+	due := time.Date(2026, 12, 16, 15, 0, 0, 0, time.Local)
+	if got := reminderFireAt(due, 60, now); !got.Equal(due.Add(-time.Hour)) {
+		t.Fatalf("due reminder = %s, want one hour before due", got)
+	}
+	past := time.Date(2026, 12, 16, 10, 0, 0, 0, time.Local)
+	if got := reminderFireAt(past, 5, now); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("past reminder = %s, want one hour from now", got)
+	}
+}

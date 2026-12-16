@@ -110,7 +110,7 @@ func previewUI(t *testing.T) *uiApp {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := a.SetDue(ctx, id, endOfToday().AddDate(0, 0, i*2+1)); err != nil {
+		if err := a.SetDue(ctx, id, defaultDueToday().AddDate(0, 0, i*2+1)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -176,7 +176,7 @@ func TestPreview(t *testing.T) {
 	savePreview(t, up, "/tmp/mallowen-upcoming-dark.png")
 
 	u.upcomingDay = 2
-	u.app.QuickDue = dayEnd(u.upcomingDays()[1])
+	u.app.QuickDue = dayDue(u.upcomingDays()[1])
 	upd := ui.NewTester(u.previewView, 1340, 840)
 	styleTester(upd)
 	savePreview(t, upd, "/tmp/mallowen-upcoming-day.png")

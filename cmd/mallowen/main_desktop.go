@@ -156,12 +156,12 @@ type uiApp struct {
 	commentFollowMaxY float32
 	swipe             map[string]*mobile.SwipeState
 
-	draftTitle string
-	draftFor   string
-	due        time.Time
-	reminderOn bool
-	reminderAt time.Time
-	titleTimer *time.Timer
+	draftTitle   string
+	draftFor     string
+	due          time.Time
+	reminderOn   bool
+	reminderLead int
+	titleTimer   *time.Timer
 
 	doc    *richtext.Document
 	docFor string
@@ -222,45 +222,133 @@ func sameDay(a, b time.Time) bool {
 	return ay == by && am == bm && ad == bd
 }
 
-func endOfToday() time.Time {
-	y, m, d := time.Now().Date()
-	return time.Date(y, m, d, 23, 59, 59, 0, time.Local)
+func defaultDue(day time.Time) time.Time {
+	y, m, d := day.Date()
+	return time.Date(y, m, d, 8, 0, 0, 0, day.Location())
 }
 
+func defaultDueToday() time.Time {
+	return defaultDue(time.Now())
+}
+
+// allDayDue recognizes date-only due values: 08:00 is the current default,
+// while 23:59 is kept for todos written before that default changed.
 func allDayDue(t time.Time) bool {
-	return t.Hour() == 23 && t.Minute() == 59
+	return (t.Hour() == 8 && t.Minute() == 0) || (t.Hour() == 23 && t.Minute() == 59)
+}
+
+// dueOnDate applies a new day to a due value. A date-only value keeps the
+// 08:00 default on the new day; an explicit time of day is preserved.
+func dueOnDate(prev, next time.Time) time.Time {
+	if allDayDue(prev) {
+		return defaultDue(next)
+	}
+	return next
+}
+
+// reminderLeadOptions are the lead choices offered for a reminder.
+var reminderLeadOptions = []int{0, 5, 10, 30, 60, 1440}
+
+// reminderFireAt returns when a reminder with lead minutes before due fires.
+// A task without a due date reminds an hour from now; a lead that already
+// passed also falls back to an hour from now.
+func reminderFireAt(due time.Time, lead int, now time.Time) time.Time {
+	if due.IsZero() {
+		return now.Add(time.Hour).Truncate(time.Minute)
+	}
+	at := due.Add(-time.Duration(lead) * time.Minute)
+	if !at.After(now) {
+		return now.Add(time.Hour).Truncate(time.Minute)
+	}
+	return at
+}
+
+func (u *uiApp) defaultReminderLead() int {
+	lead := u.app.Settings.ReminderLead
+	for _, v := range reminderLeadOptions {
+		if v == lead {
+			return lead
+		}
+	}
+	return 10
+}
+
+func (u *uiApp) reminderLeadFor(t *domain.Todo, r *domain.Reminder) int {
+	fallback := u.defaultReminderLead()
+	if t == nil || t.DueAt == 0 || r == nil {
+		return fallback
+	}
+	diff := int(time.UnixMicro(t.DueAt).Sub(time.UnixMicro(r.FireAt)).Round(time.Minute) / time.Minute)
+	for _, v := range reminderLeadOptions {
+		if v == diff {
+			return v
+		}
+	}
+	return fallback
+}
+
+func (u *uiApp) reminderLeadLabel(min int) string {
+	switch min {
+	case 0:
+		return u.t("app.reminder_lead_0")
+	case 5:
+		return u.t("app.reminder_lead_5")
+	case 30:
+		return u.t("app.reminder_lead_30")
+	case 60:
+		return u.t("app.reminder_lead_60")
+	case 1440:
+		return u.t("app.reminder_lead_1440")
+	default:
+		return u.t("app.reminder_lead_10")
+	}
+}
+
+// clockLabel formats only the time of day for a due date.
+func (u *uiApp) clockLabel(t time.Time) string {
+	local := t.Local()
+	if u.app.Settings.TimeFormat == "12" {
+		return local.Format("3:04 PM")
+	}
+	return local.Format("15:04")
+}
+
+func (u *uiApp) dayLabel(t time.Time) string {
+	local := t.Local()
+	now := time.Now()
+	switch {
+	case sameDay(local, now):
+		return u.t("app.today")
+	case sameDay(local, now.AddDate(0, 0, 1)):
+		return u.t("app.tomorrow")
+	case sameDay(local, now.AddDate(0, 0, -1)):
+		return u.t("app.yesterday")
+	case local.Year() == now.Year():
+		if u.app.Language == i18n.EN {
+			return local.Format("Jan 2")
+		}
+		return fmt.Sprintf("%d月%d日", local.Month(), local.Day())
+	default:
+		return u.dateOnly(local)
+	}
 }
 
 // dueLabel shows a due time relative to today, and only the day when the
 // task is due by the end of it.
 func (u *uiApp) dueLabel(t time.Time) string {
 	local := t.Local()
-	now := time.Now()
-	var day string
-	switch {
-	case sameDay(local, now):
-		day = u.t("app.today")
-	case sameDay(local, now.AddDate(0, 0, 1)):
-		day = u.t("app.tomorrow")
-	case sameDay(local, now.AddDate(0, 0, -1)):
-		day = u.t("app.yesterday")
-	case local.Year() == now.Year():
-		if u.app.Language == i18n.EN {
-			day = local.Format("Jan 2")
-		} else {
-			day = fmt.Sprintf("%d月%d日", local.Month(), local.Day())
-		}
-	default:
-		day = u.dateOnly(local)
-	}
+	day := u.dayLabel(local)
 	if allDayDue(local) {
 		return day
 	}
-	clock := local.Format("15:04")
-	if u.app.Settings.TimeFormat == "12" {
-		clock = local.Format("3:04 PM")
-	}
-	return day + " " + clock
+	return day + " " + u.clockLabel(local)
+}
+
+// reminderLabel always includes the time of day, since a reminder fires at
+// an exact moment even when its clock time matches the all-day default.
+func (u *uiApp) reminderLabel(t time.Time) string {
+	local := t.Local()
+	return u.dayLabel(local) + " " + u.clockLabel(local)
 }
 
 func warningColor(c *ui.Context) ui.Color {
@@ -294,7 +382,7 @@ func (u *uiApp) fail(err error) {
 		u.app.Status = "app.notifications_denied"
 		return
 	}
-	u.app.Status = err.Error()
+	u.app.Status = u.errorText(err)
 }
 
 func (u *uiApp) syncDrafts() {
@@ -321,22 +409,18 @@ func (u *uiApp) syncDrafts() {
 		if t.DueAt > 0 {
 			u.due = time.UnixMicro(t.DueAt)
 		} else {
-			u.due = endOfToday()
+			u.due = defaultDueToday()
 		}
 	} else {
 		u.draftTitle = ""
-		u.due = endOfToday()
+		u.due = defaultDueToday()
 	}
 	if r := u.app.ReminderFor(sel); r != nil {
 		u.reminderOn = true
-		u.reminderAt = time.UnixMicro(r.FireAt)
+		u.reminderLead = u.reminderLeadFor(u.app.Todo(sel), r)
 	} else {
 		u.reminderOn = false
-		lead := time.Duration(u.app.Settings.ReminderLead) * time.Minute
-		u.reminderAt = u.due.Add(-lead)
-		if u.reminderAt.Before(time.Now()) {
-			u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
-		}
+		u.reminderLead = u.defaultReminderLead()
 	}
 }
 
@@ -538,7 +622,19 @@ func (u *uiApp) scheduleTitleSave(id, title string) {
 func (u *uiApp) saveDue(id string) {
 	if err := u.app.SetDue(context.Background(), id, u.due); err != nil {
 		u.fail(err)
+		return
 	}
+	if u.reminderOn && u.app.ReminderFor(id) != nil {
+		u.saveReminder(id)
+	}
+}
+
+func (u *uiApp) reminderFireAtFor(t *domain.Todo, lead int) time.Time {
+	var due time.Time
+	if t != nil && t.DueAt > 0 {
+		due = time.UnixMicro(t.DueAt)
+	}
+	return reminderFireAt(due, lead, time.Now())
 }
 
 func (u *uiApp) setReminder(todoID string, on bool) {
@@ -551,10 +647,8 @@ func (u *uiApp) setReminder(todoID string, on bool) {
 		u.reminderOn = false
 		return
 	}
-	if u.reminderAt.Before(time.Now()) {
-		u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
-	}
-	if err := u.app.SetReminder(ctx, todoID, u.reminderAt); err != nil {
+	at := u.reminderFireAtFor(u.app.Todo(todoID), u.reminderLead)
+	if err := u.app.SetReminder(ctx, todoID, at); err != nil {
 		u.fail(err)
 		u.reminderOn = false
 		return
@@ -566,10 +660,8 @@ func (u *uiApp) saveReminder(todoID string) {
 	if !u.reminderOn {
 		return
 	}
-	if u.reminderAt.Before(time.Now()) {
-		u.reminderAt = time.Now().Add(time.Hour).Truncate(time.Minute)
-	}
-	if err := u.app.SetReminder(context.Background(), todoID, u.reminderAt); err != nil {
+	at := u.reminderFireAtFor(u.app.Todo(todoID), u.reminderLead)
+	if err := u.app.SetReminder(context.Background(), todoID, at); err != nil {
 		u.fail(err)
 	}
 }
@@ -939,9 +1031,8 @@ func dayStart(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
 }
 
-func dayEnd(t time.Time) time.Time {
-	y, m, d := t.Date()
-	return time.Date(y, m, d, 23, 59, 59, 0, t.Location())
+func dayDue(t time.Time) time.Time {
+	return defaultDue(t)
 }
 
 func (u *uiApp) upcomingDays() []time.Time {
@@ -1268,7 +1359,7 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 				u.draftFor = ""
 				return
 			}
-			if err := u.app.SetReminder(ctx, t.ID, u.reminderAt); err != nil {
+			if err := u.app.SetReminder(ctx, t.ID, u.reminderFor(t.ID)); err != nil {
 				u.fail(err)
 			}
 			u.draftFor = ""
@@ -1378,37 +1469,50 @@ func (u *uiApp) completedBody(c *ui.Context) {
 
 func (u *uiApp) upcomingBody(c *ui.Context) {
 	days := u.upcomingDays()
-	strip := ui.Row(c).AlignSelf(ui.Stretch).Gap(6)
+	th := c.Theme()
+	strip := ui.Row(c).AlignSelf(ui.Stretch).Gap(8)
 	strip.Children(func() {
 		for i, day := range days {
 			selected := u.upcomingDay == i+1
-			cell := ui.Column(c).Grow(1).Height(58).Padding(6, 2).Radius(9).Gap(1).Center().Cursor(ui.CursorPointer)
-			cell.Background(c.Theme().Surface).Border(1, c.Theme().Border)
+			cell := ui.Column(c).Grow(1).Height(66).Padding(8, 4).Radius(12).Gap(1).Center().Cursor(ui.CursorPointer)
+			cell.Background(th.Surface).Border(1, th.Border)
 			if selected {
-				cell.Background(c.Theme().Accent.Alpha(0.14))
-				cell.Border(1, c.Theme().Accent.Alpha(0.35))
+				cell.Background(th.Accent.Alpha(0.14))
+				cell.Border(1.5, th.Accent.Alpha(0.5))
 			} else if cell.Hovered() {
-				cell.Background(c.Theme().SurfaceHover)
+				cell.Background(th.SurfaceHover)
 			}
 			cell.Children(func() {
 				label := u.weekdayShort(day)
 				if i == 0 {
 					label = u.t("app.tomorrow")
 				}
-				fg := c.Theme().TextMuted
-				dayFg := c.Theme().Text
+				fg := th.TextMuted
+				dayFg := th.Text
 				if selected {
-					fg = c.Theme().Accent
-					dayFg = c.Theme().Accent
+					fg = th.Accent
+					dayFg = th.Accent
 				}
 				ui.Text(c, label).FontSize(9.5).TextColor(fg)
-				ui.Text(c, fmt.Sprint(day.Day())).FontSize(16).Bold().TextColor(dayFg)
-				count := ui.Row(c).Height(11)
-				count.Children(func() {
-					if n := u.dayOpenCount(day); n > 0 {
-						ui.Text(c, fmt.Sprint(n)).FontSize(9).TextColor(fg)
+				ui.Text(c, fmt.Sprint(day.Day())).FontSize(17).Bold().TextColor(dayFg)
+				count := ui.Row(c).Height(16).Center()
+				if n := u.dayOpenCount(day); n > 0 {
+					dotColor := th.TextMuted.Alpha(0.55)
+					pillBg := th.SurfaceHover
+					textColor := th.TextMuted
+					if selected {
+						dotColor = th.Accent
+						pillBg = th.Accent.Alpha(0.18)
+						textColor = th.Accent
 					}
-				})
+					count.Children(func() {
+						pill := ui.Row(c).Height(15).Padding(0, 5).Radius(8).Gap(3).Center().Background(pillBg)
+						pill.Children(func() {
+							ui.Column(c).Width(4).Height(4).Radius(2).Background(dotColor)
+							ui.Text(c, fmt.Sprint(n)).FontSize(9).TextColor(textColor)
+						})
+					})
+				}
 			})
 			cell.OnClick(func() {
 				if selected {
@@ -1417,13 +1521,13 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 					return
 				}
 				u.upcomingDay = i + 1
-				u.app.QuickDue = dayEnd(day)
+				u.app.QuickDue = dayDue(day)
 			})
 		}
 	})
 
 	ui.Scroll(c).Grow(1).Children(func() {
-		ui.Column(c).Gap(2).Children(func() {
+		ui.Column(c).AlignSelf(ui.Stretch).Gap(8).Padding(0, 0, 12, 0).Children(func() {
 			shown := 0
 			for _, day := range days {
 				if u.upcomingDay > 0 && !sameDay(day, days[u.upcomingDay-1]) {
@@ -1433,27 +1537,54 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 				if u.upcomingDay == 0 && len(ids) == 0 {
 					continue
 				}
-				head := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 2, 4, 2)
-				head.Children(func() {
-					ui.Text(c, u.dayHeading(day)).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
-					ui.Spacer(c)
-					if len(ids) > 0 {
-						ui.Text(c, fmt.Sprint(len(ids))).FontSize(9).TextColor(c.Theme().TextMuted)
+				selected := u.upcomingDay > 0 && sameDay(day, days[u.upcomingDay-1])
+				card := ui.Column(c).AlignSelf(ui.Stretch).Radius(12).Background(th.Background).Border(1, th.Border).Clip()
+				card.Children(func() {
+					head := ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 10).Gap(8).AlignItems(ui.Center)
+					head.Children(func() {
+						dotColor := th.TextMuted.Alpha(0.45)
+						titleColor := th.TextMuted
+						if selected {
+							dotColor = th.Accent
+							titleColor = th.Accent
+						}
+						ui.Column(c).Width(6).Height(6).Radius(3).Background(dotColor)
+						ui.Text(c, u.dayHeading(day)).FontSize(10.5).Bold().TextColor(titleColor)
+						ui.Spacer(c)
+						if len(ids) > 0 {
+							pillBg := th.SurfaceHover
+							pillFg := th.TextMuted
+							if selected {
+								pillBg = th.Accent.Alpha(0.12)
+								pillFg = th.Accent
+							}
+							pill := ui.Row(c).Height(18).Padding(0, 7).Radius(9).Background(pillBg)
+							pill.Children(func() {
+								ui.Text(c, fmt.Sprint(len(ids))).FontSize(9).TextColor(pillFg)
+							})
+						}
+					})
+					ui.Divider(c)
+					if len(ids) == 0 {
+						ui.Row(c).AlignSelf(ui.Stretch).Padding(18, 12).Gap(8).Center().Children(func() {
+							components.Icon(c, lucide.CalendarDays).Size(14, 14).TextColor(th.TextMuted.Alpha(0.55))
+							ui.Text(c, u.t("app.day_empty")).FontSize(11).TextColor(th.TextMuted)
+						})
+					} else {
+						ui.Column(c).AlignSelf(ui.Stretch).Children(func() {
+							for _, id := range ids {
+								u.row(c, id, true)
+							}
+						})
 					}
 				})
-				for _, id := range ids {
-					u.row(c, id, false)
-				}
-				if u.upcomingDay > 0 && len(ids) == 0 {
-					ui.Text(c, u.t("app.day_empty")).FontSize(11).TextColor(c.Theme().TextMuted).Padding(14, 4)
-				}
 				shown += len(ids)
 			}
 			if shown == 0 && u.upcomingDay == 0 {
-				ui.Column(c).Padding(48, 0).Center().Gap(7).Children(func() {
-					components.Icon(c, lucide.CalendarDays).Size(30, 30).TextColor(c.Theme().TextMuted.Alpha(0.6))
-					ui.Text(c, u.t("app.upcoming_empty")).FontSize(12).TextColor(c.Theme().TextMuted)
-					ui.Text(c, u.t("app.empty_hint")).FontSize(10.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
+				ui.Column(c).AlignSelf(ui.Stretch).Padding(48, 0).Center().Gap(7).Children(func() {
+					components.Icon(c, lucide.CalendarDays).Size(30, 30).TextColor(th.TextMuted.Alpha(0.6))
+					ui.Text(c, u.t("app.upcoming_empty")).FontSize(12).TextColor(th.TextMuted)
+					ui.Text(c, u.t("app.empty_hint")).FontSize(10.5).TextColor(th.TextMuted.Alpha(0.8))
 				})
 			}
 		})
@@ -1935,12 +2066,13 @@ func (u *uiApp) scrollToTodo(id string) {
 // openTodo selects a todo and records the previous one, clearing any forward
 // history: the user started a new path.
 // reminderFor is the time the row menu sets a reminder at: the selected
-// todo's draft time, or an hour from now for a todo that is not open.
+// todo's chosen lead, or the default lead for another todo.
 func (u *uiApp) reminderFor(id string) time.Time {
-	if u.app.SelectedTodo == id && u.reminderAt.After(time.Now()) {
-		return u.reminderAt
+	lead := u.defaultReminderLead()
+	if u.app.SelectedTodo == id {
+		lead = u.reminderLead
 	}
-	return time.Now().Add(time.Hour).Truncate(time.Minute)
+	return u.reminderFireAtFor(u.app.Todo(id), lead)
 }
 
 func (u *uiApp) openTodo(ctx context.Context, id string) {
@@ -2435,6 +2567,11 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	completing := id == u.completingID
 	visualDone := done || completing
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
+	if u.app.View == app.ViewUpcoming && !u.boardMode {
+		// Calendar rows sit flush inside their day card; the card clips the
+		// outer corners, so the row background reaches the card edges.
+		row.Radius(0).Padding(7, 10)
+	}
 	outlineRow := !u.app.View.Flat() && !u.boardMode
 	depth := 0
 	if outlineRow {
@@ -2558,15 +2695,21 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 					u.chip(c, lucide.Check, u.dueLabel(time.UnixMicro(t.CompletedAt)), false)
 				} else if t.DueAt > 0 {
 					due := time.UnixMicro(t.DueAt)
-					label := u.dueLabel(due)
-					if !done && due.Before(time.Now()) {
-						u.chipWarn(c, lucide.Clock, label)
+					if u.app.View == app.ViewUpcoming {
+						if !allDayDue(due) {
+							u.chip(c, lucide.Clock, u.clockLabel(due), false)
+						}
 					} else {
-						u.chip(c, lucide.Clock, label, false)
+						label := u.dueLabel(due)
+						if !done && due.Before(time.Now()) {
+							u.chipWarn(c, lucide.Clock, label)
+						} else {
+							u.chip(c, lucide.Clock, label, false)
+						}
 					}
 				}
 				if r := u.app.ReminderFor(id); r != nil {
-					u.chip(c, lucide.Bell, u.dueLabel(time.UnixMicro(r.FireAt)), true)
+					u.chip(c, lucide.Bell, u.reminderLabel(time.UnixMicro(r.FireAt)), true)
 				}
 				if !u.boardMode {
 					for i, tag := range domain.SplitTags(t.Tags) {
@@ -2819,9 +2962,8 @@ func (u *uiApp) detail(c *ui.Context) {
 					ui.Spacer(c)
 					if t.DueAt > 0 {
 						ui.Text(c, u.t("app.clear_date")).FontSize(9.5).TextColor(c.Theme().TextMuted).OnClick(func() {
-							if err := u.app.SetDue(ctx, t.ID, time.Time{}); err != nil {
-								u.fail(err)
-							}
+							u.due = time.Time{}
+							u.saveDue(t.ID)
 							u.draftFor = ""
 						})
 					}
@@ -2830,9 +2972,13 @@ func (u *uiApp) detail(c *ui.Context) {
 					if t.DueAt > 0 {
 						ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
 							components.Icon(c, lucide.CalendarDays).Size(13, 13).TextColor(c.Theme().TextMuted)
+							prevDue := u.due
 							date := ui.DateInput(c, &u.due).Grow(1)
 							timeInput := ui.TimeInput(c, &u.due).Grow(1)
-							if date.Changed() || timeInput.Changed() {
+							if date.Changed() {
+								u.due = dueOnDate(prevDue, u.due)
+								u.saveDue(t.ID)
+							} else if timeInput.Changed() {
 								u.saveDue(t.ID)
 							}
 						})
@@ -2843,18 +2989,46 @@ func (u *uiApp) detail(c *ui.Context) {
 							ui.Text(c, u.t("app.add_date")).FontSize(11).TextColor(c.Theme().Accent)
 						})
 						addDate.OnClick(func() {
-							u.due = endOfToday()
+							u.due = defaultDueToday()
 							u.saveDue(t.ID)
 							u.draftFor = ""
 						})
 					}
-					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-						components.Icon(c, lucide.Bell).Size(13, 13).TextColor(c.Theme().TextMuted)
+					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).AlignItems(ui.Center).Children(func() {
+						bell := components.Icon(c, lucide.Bell).Size(13, 13).TextColor(c.Theme().TextMuted)
 						if u.reminderOn {
-							date := ui.DateInput(c, &u.reminderAt).Grow(1)
-							timeInput := ui.TimeInput(c, &u.reminderAt).Grow(1)
-							if date.Changed() || timeInput.Changed() {
-								u.saveReminder(t.ID)
+							bell.TextColor(c.Theme().Accent)
+						}
+						if u.reminderOn {
+							if t.DueAt > 0 {
+								names := make([]string, len(reminderLeadOptions))
+								for i, lead := range reminderLeadOptions {
+									names[i] = u.reminderLeadLabel(lead)
+								}
+								selected := u.reminderLeadLabel(u.reminderLead)
+								ui.Column(c).Grow(1).Gap(2).Children(func() {
+									sel := ui.Select(c, &selected, names).AlignSelf(ui.Stretch).Label(u.t("app.reminder"))
+									if sel.Changed() {
+										for i, name := range names {
+											if name == selected {
+												u.reminderLead = reminderLeadOptions[i]
+												u.saveReminder(t.ID)
+												break
+											}
+										}
+									}
+									at := reminderFireAt(time.UnixMicro(t.DueAt), u.reminderLead, time.Now())
+									if r := u.app.ReminderFor(t.ID); r != nil {
+										at = time.UnixMicro(r.FireAt)
+									}
+									ui.Text(c, u.tf("app.reminder_at", u.reminderLabel(at))).FontSize(9.5).TextColor(c.Theme().TextMuted)
+								})
+							} else {
+								at := reminderFireAt(time.Time{}, u.reminderLead, time.Now())
+								if r := u.app.ReminderFor(t.ID); r != nil {
+									at = time.UnixMicro(r.FireAt)
+								}
+								ui.Text(c, u.tf("app.reminder_no_due_at", u.reminderLabel(at))).FontSize(11).TextColor(c.Theme().TextMuted).Grow(1)
 							}
 						} else {
 							ui.Text(c, u.t("app.no_reminder")).FontSize(11).TextColor(c.Theme().TextMuted).Grow(1)
@@ -3136,7 +3310,7 @@ func main() {
 						return
 					}
 					if err != nil {
-						u.syncError = err.Error()
+						u.syncError = u.errorText(err)
 						return
 					}
 					u.syncToken = token
