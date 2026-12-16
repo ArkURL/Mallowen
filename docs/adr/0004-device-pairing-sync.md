@@ -25,8 +25,8 @@ authorize each device with its own long-lived token.
 - One workspace per server. A workspace id exists so sharing can be added
   later, but v1 creates exactly one and never exposes workspace management.
 - Pairing uses a 5-minute, single-use code and a QR code. The server relays
-  device public keys and a wrapped key envelope, but never sees a token or,
-  once E2EE is enabled, any todo content.
+  device public keys and a wrapped key envelope, but never sees a token or
+  any todo content: paired clients encrypt op values, blobs and snapshots.
 - Both devices show a 6-digit short authentication string (SAS) derived from
   both public keys and the pairing code. The trusted device confirms only when
   the numbers match, which stops a malicious relay from inserting its own key.
@@ -35,9 +35,10 @@ authorize each device with its own long-lived token.
 - Sync is client-driven push/pull of operations. The server assigns a
   monotonically increasing sequence per workspace; clients store a cursor and
   pull everything after it.
-- v1 stores operations in plaintext on the user's own server. The pairing
-  records reserve a key envelope and public keys, so end-to-end encryption can
-  be switched on later without changing the pairing UX.
+- Paired devices share a workspace keyring. The trusted device wraps it to the
+  joining device's X25519 public key in the confirm envelope; the joining
+  device opens it after completing the pairing. A manual token connection
+  without a keyring still speaks the plaintext v1 protocol.
 
 ## Pairing protocol
 
@@ -72,8 +73,10 @@ Details:
   code locks after 10 failed claims.
 - SAS: six digits from `HKDF-SHA256(code || sorted(A_pub, B_pub))`. The server
   cannot make both screens agree without knowing both private keys.
-- `key_envelope` is empty in v1. In E2EE it is the workspace key wrapped to
-  B's X25519 public key (ephemeral X25519 + HKDF + XChaCha20-Poly1305).
+- `key_envelope` wraps the workspace keyring (current key plus older keys
+  kept for reading rotated ciphertext) to B's X25519 public key using
+  ephemeral X25519 ECDH, HKDF-SHA256 and XChaCha20-Poly1305. It is empty for a
+  plaintext pairing. Complete returns it to B so B can adopt the keyring.
 - A revoked device cannot claim or complete a pairing.
 - A pairing is visible in the trusted device's UI only while it is pending.
 
@@ -88,8 +91,15 @@ device(id, workspace_id, name, platform, public_key, token_hash,
 - The server compares SHA-256(token); a stolen database does not yield tokens.
 - The client stores the token in the Keychain, never in SQLite or logs.
 - `last_seen_at` updates on every authenticated request, at most once a minute.
-- Revoking a device deletes its token. Later, E2EE revocation also rotates the
-  workspace key and re-wraps it for the remaining devices.
+- Revoking a device deletes its token and clears its envelope. The revoking
+  device then rotates the workspace keyring (a new current key while keeping
+  older keys in the ring), wraps it for every remaining active device, and
+  publishes the envelopes through `PUT /v1/key`. Other devices fetch their
+  newer envelope with `GET /v1/key` on their next sync and accept it only if
+  its version matches the workspace, its current key changed, and it still
+  contains the device's previous current key (proving the sender held the old
+  keyring). A device with no local keyring fails closed instead of adopting an
+  envelope.
 
 ## Sync protocol
 
@@ -101,9 +111,11 @@ POST /v1/ops        {ops: [{id, entity, entity_id, field, value, hlc, created_at
                     -> {accepted: [seq...], rejected: [...]}
 GET  /v1/ops?since=<seq>&limit=500
                     -> {ops: [{seq, device_id, ...}], next: <seq>, has_more}
-GET  /v1/snapshot   -> SQLite file + snapshot seq
-PUT  /v1/blobs/{sha256}
-GET  /v1/blobs/{sha256}
+GET  /v1/snapshot   -> encrypted gzip JSON snapshot + snapshot seq
+PUT  /v1/blobs/{key}
+GET  /v1/blobs/{key}
+GET  /v1/key        -> {version, key_envelope}
+PUT  /v1/key        -> {version, envelopes: [{device_id, key_envelope}]}
 ```
 
 Push:
@@ -115,6 +127,9 @@ Push:
 - On success the client writes `server_seq` locally. Retries are safe.
 - Ops received from the server are stored with `remote = 1` and are never
   pushed back.
+- With E2EE, op `value` is sent as `{"e2ee":"<base64url ciphertext>"}` and
+  decrypted after pull. Blobs use an HMAC-derived path and ciphertext body
+  with `X-Mallowen-Encrypted: 1`; snapshots are encrypted client-side.
 
 Pull:
 
@@ -158,9 +173,9 @@ Bootstrap:
 ## Server data model
 
 ```sql
-workspace(id, created_at)
-device(id, workspace_id, name, platform, public_key, token_hash,
-       created_at, last_seen_at, revoked_at)
+workspace(id, created_at, key_version)
+device(id, workspace_id, name, platform, public_key, key_envelope,
+       token_hash, created_at, last_seen_at, revoked_at)
 pairing(id, workspace_id, code_hash, initiator_device, claimer_public_key,
         claimer_name, claimer_platform, status, key_envelope,
         expires_at, confirmed_at, completed_at)
@@ -197,7 +212,8 @@ todo semantics.
 1. Pairing, tokens, device list. No data sync yet.
 2. Push/pull, cursor, snapshot bootstrap, convergence tests.
 3. Attachment upload and download.
-4. E2EE key envelope, encrypted ops and blobs, key rotation on revoke.
+4. E2EE key envelope, encrypted ops, blobs and snapshots, key rotation on
+   revoke. (implemented)
 5. Background sync, sync status UI, export/import fallback.
 
 ## Consequences
@@ -207,5 +223,5 @@ todo semantics.
 - Two devices can edit offline and converge deterministically.
 - Pairing is the only place where identity is established, so it must be
   small, auditable and well tested.
-- Plaintext on the user's own server is acceptable for v1; E2EE remains an
-  additive layer, not a rewrite.
+- E2EE is an additive client layer over the same wire shapes; the relay only
+  gained key-envelope storage, a key endpoint and an encrypted-blob header.

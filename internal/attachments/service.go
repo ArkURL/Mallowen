@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -72,6 +73,10 @@ func (s *Service) Has(sha string) bool {
 func (s *Service) PutBlob(sha string, data []byte) error {
 	if sha == "" {
 		return os.ErrInvalid
+	}
+	sum := sha256.Sum256(data)
+	if !strings.EqualFold(hex.EncodeToString(sum[:]), sha) {
+		return fmt.Errorf("attachments: blob %s failed content hash check", sha)
 	}
 	return s.write(sha, data)
 }

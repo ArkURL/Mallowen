@@ -4,10 +4,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"errors"
+	"image"
+	"image/color"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -15,17 +16,12 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/oneo-me/onevra/source/components"
+	qrcode "github.com/skip2/go-qrcode"
 
+	"github.com/arkurl/Mallowen/internal/e2ee"
 	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
-
-func pairingKey() (string, error) {
-	var raw [32]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
-}
 
 func pairingDevice() (string, string) {
 	name, err := os.Hostname()
@@ -33,6 +29,58 @@ func pairingDevice() (string, string) {
 		name = "Mallowen"
 	}
 	return name, runtime.GOOS
+}
+
+// pairingURI is the link encoded in the pairing QR code.
+func pairingURI(serverURL, code, name string) string {
+	v := url.Values{}
+	v.Set("url", serverURL)
+	v.Set("code", code)
+	v.Set("name", name)
+	return "mallowen://pair?" + v.Encode()
+}
+
+// pairingQR renders a QR code as a crisp black-and-white bitmap.
+func pairingQR(text string) *ui.Bitmap {
+	qr, err := qrcode.New(text, qrcode.Medium)
+	if err != nil {
+		return nil
+	}
+	bits := qr.Bitmap()
+	const scale = 5
+	size := len(bits) * scale
+	img := image.NewGray(image.Rect(0, 0, size, size))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	for y, row := range bits {
+		for x, dark := range row {
+			if !dark {
+				continue
+			}
+			for dy := 0; dy < scale; dy++ {
+				for dx := 0; dx < scale; dx++ {
+					img.SetGray(x*scale+dx, y*scale+dy, color.Gray{Y: 0})
+				}
+			}
+		}
+	}
+	return ui.NewBitmap(img).Pixelated()
+}
+
+func (u *uiApp) refreshPairQR() {
+	if u.pairCode == "" || u.pairURL == "" {
+		u.pairQR = nil
+		u.pairQRKey = ""
+		return
+	}
+	name, _ := pairingDevice()
+	uri := pairingURI(u.pairURL, u.pairCode, name)
+	if uri == u.pairQRKey && u.pairQR != nil {
+		return
+	}
+	u.pairQR = pairingQR(uri)
+	u.pairQRKey = uri
 }
 
 func (u *uiApp) updateUI(fn func()) {
@@ -68,8 +116,12 @@ func (u *uiApp) clearPairing() {
 	u.pairStatus = ""
 	u.pairClaimer = ""
 	u.pairClaimerOS = ""
+	u.pairClaimerKey = ""
+	u.pairFrozen = false
 	u.pairSAS = ""
 	u.pairError = ""
+	u.pairQR = nil
+	u.pairQRKey = ""
 }
 
 func (u *uiApp) resetPairing() {
@@ -109,11 +161,16 @@ func (u *uiApp) startPairingHost() {
 		u.pairError = err.Error()
 		return
 	}
-	key, err := pairingKey()
+	dk, err := u.deviceKey()
 	if err != nil {
 		u.pairError = err.Error()
 		return
 	}
+	if _, err := u.ensureKeyring(); err != nil {
+		u.pairError = err.Error()
+		return
+	}
+	key := dk.Public
 	name, platform := pairingDevice()
 	u.pairGen++
 	gen := u.pairGen
@@ -123,7 +180,7 @@ func (u *uiApp) startPairingHost() {
 	u.pairPublic = key
 	u.pairBusy = true
 	u.pairingGo(func() {
-		created, err := client.CreatePairing(context.Background(), syncer.PairingRequest{
+		created, err := client.CreatePairing(context.Background(), protocol.PairingRequest{
 			DeviceName: name, Platform: platform, PublicKey: key,
 		})
 		u.updateUI(func() {
@@ -139,6 +196,7 @@ func (u *uiApp) startPairingHost() {
 			u.pairCode = created.Code
 			u.pairExpires = time.UnixMicro(created.ExpiresAt)
 			u.pairStatus = "waiting"
+			u.refreshPairQR()
 			u.pollPairingHost(gen, client, created.PairingID)
 		})
 	})
@@ -164,16 +222,28 @@ func (u *uiApp) pollPairingHost(gen int, client *syncer.Client, id string) {
 	})
 }
 
-func (u *uiApp) applyHostStatus(gen int, client *syncer.Client, status syncer.PairingStatus) {
+func (u *uiApp) applyHostStatus(gen int, client *syncer.Client, status protocol.PairingStatus) {
 	u.pairStatus = status.Status
 	switch status.Status {
 	case "pending":
 		u.pollPairingHost(gen, client, u.pairID)
 	case "claimed":
-		u.pairClaimer = status.ClaimerName
-		u.pairClaimerOS = status.ClaimerPlatform
-		if status.ClaimerPublicKey != "" {
-			u.pairSAS = syncer.SAS(u.pairCode, u.pairPublic, status.ClaimerPublicKey)
+		// Freeze the claimer's identity and public key the first time we see
+		// them. A relay that swaps the key after the user checked the SAS
+		// must not be able to change what the envelope is sealed to.
+		if !u.pairFrozen {
+			u.pairFrozen = true
+			u.pairClaimer = status.ClaimerName
+			u.pairClaimerOS = status.ClaimerPlatform
+			u.pairClaimerKey = status.ClaimerPublicKey
+			if status.ClaimerPublicKey != "" {
+				u.pairSAS = syncer.SAS(u.pairCode, u.pairPublic, status.ClaimerPublicKey)
+			}
+		} else if status.ClaimerPublicKey != u.pairClaimerKey {
+			u.pairBusy = false
+			u.pairStatus = "failed"
+			u.pairError = u.t("settings.pairing_key_changed")
+			return
 		}
 		u.pollPairingHost(gen, client, u.pairID)
 	case "confirmed":
@@ -198,12 +268,12 @@ func (u *uiApp) cancelPairingHost() {
 		return
 	}
 	go func() {
-		_ = client.ConfirmPairing(context.Background(), id, syncer.PairingConfirm{SASOK: false})
+		_ = client.ConfirmPairing(context.Background(), id, protocol.PairingConfirm{SASOK: false})
 	}()
 }
 
 func (u *uiApp) confirmPairingHost() {
-	if u.pairBusy || u.pairID == "" || u.pairMode != "host" || u.pairSAS == "" {
+	if u.pairBusy || u.pairID == "" || u.pairMode != "host" || u.pairStatus != "claimed" || u.pairError != "" || u.pairSAS == "" {
 		return
 	}
 	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
@@ -211,11 +281,28 @@ func (u *uiApp) confirmPairingHost() {
 		u.pairError = err.Error()
 		return
 	}
+	ring, err := u.loadKeyring()
+	if err != nil {
+		u.pairError = err.Error()
+		return
+	}
+	if ring == nil {
+		u.pairError = u.t("settings.sync_unsupported")
+		return
+	}
+	var envelope string
+	if u.pairClaimerKey != "" {
+		envelope, err = ring.Seal(u.pairClaimerKey)
+		if err != nil {
+			u.pairError = err.Error()
+			return
+		}
+	}
 	gen := u.pairGen
 	id := u.pairID
 	u.pairBusy = true
 	u.pairingGo(func() {
-		err := client.ConfirmPairing(context.Background(), id, syncer.PairingConfirm{SASOK: true})
+		err := client.ConfirmPairing(context.Background(), id, protocol.PairingConfirm{SASOK: true, KeyEnvelope: envelope})
 		u.updateUI(func() {
 			if u.pairGen != gen || u.pairMode != "host" {
 				return
@@ -223,6 +310,9 @@ func (u *uiApp) confirmPairingHost() {
 			u.pairBusy = false
 			if err != nil {
 				u.pairingFailed(err)
+				return
+			}
+			if u.pairStatus == "failed" {
 				return
 			}
 			u.pairStatus = "confirmed"
@@ -253,11 +343,12 @@ func (u *uiApp) startPairingJoin() {
 		u.pairError = err.Error()
 		return
 	}
-	key, err := pairingKey()
+	dk, err := u.deviceKey()
 	if err != nil {
 		u.pairError = err.Error()
 		return
 	}
+	key := dk.Public
 	name, platform := pairingDevice()
 	u.pairGen++
 	gen := u.pairGen
@@ -268,7 +359,7 @@ func (u *uiApp) startPairingJoin() {
 	u.pairPublic = key
 	u.pairBusy = true
 	u.pairingGo(func() {
-		joined, err := client.ClaimPairing(context.Background(), code, syncer.PairingClaim{
+		joined, err := client.ClaimPairing(context.Background(), code, protocol.PairingClaim{
 			DeviceName: name, Platform: platform, PublicKey: key,
 		})
 		u.updateUI(func() {
@@ -306,24 +397,9 @@ func (u *uiApp) pollPairingJoin(gen int, client *syncer.Client, id, claimToken s
 				return
 			}
 			if err == nil {
-				if u.secrets == nil {
-					u.pairError = u.t("settings.sync_unsupported")
+				if !u.applyPairingCompleted(done) {
 					return
 				}
-				if err := u.secrets.Set(syncTokenKey, done.Token); err != nil {
-					u.pairError = err.Error()
-					return
-				}
-				u.syncToken = done.Token
-				u.app.Settings.SyncURL = u.pairURL
-				u.syncURLDraft = u.pairURL
-				u.syncDraftLoaded = true
-				u.syncAuth = false
-				u.syncFailures = 0
-				u.syncError = ""
-				u.saveSettings()
-				u.pairStatus = "completed"
-				u.devicesLoaded = false
 				u.syncNow()
 				return
 			}
@@ -339,6 +415,49 @@ func (u *uiApp) pollPairingJoin(gen int, client *syncer.Client, id, claimToken s
 			u.pairingFailed(err)
 		})
 	})
+}
+
+// applyPairingCompleted stores the token and workspace keyring from a
+// completed pairing. A response without a key envelope is rejected so a
+// relay cannot downgrade a new device to plaintext.
+func (u *uiApp) applyPairingCompleted(done protocol.PairingCompleted) bool {
+	if u.secrets == nil {
+		u.pairError = u.t("settings.sync_unsupported")
+		return false
+	}
+	if done.KeyEnvelope == "" {
+		u.pairError = u.t("settings.pairing_key_missing")
+		return false
+	}
+	dk, err := u.deviceKey()
+	if err != nil {
+		u.pairError = err.Error()
+		return false
+	}
+	ring, err := e2ee.OpenKeyring(done.KeyEnvelope, dk.Private)
+	if err != nil {
+		u.pairError = err.Error()
+		return false
+	}
+	if err := u.saveKeyring(ring); err != nil {
+		u.pairError = err.Error()
+		return false
+	}
+	if err := u.secrets.Set(syncTokenKey, done.Token); err != nil {
+		u.pairError = err.Error()
+		return false
+	}
+	u.syncToken = done.Token
+	u.app.Settings.SyncURL = u.pairURL
+	u.syncURLDraft = u.pairURL
+	u.syncDraftLoaded = true
+	u.syncAuth = false
+	u.syncFailures = 0
+	u.syncError = ""
+	u.saveSettings()
+	u.pairStatus = "completed"
+	u.devicesLoaded = false
+	return true
 }
 
 func sasText(s string) string {
@@ -399,7 +518,16 @@ func (u *uiApp) hostPairing(c *ui.Context) {
 		code.Children(func() {
 			ui.Text(c, u.pairCode).FontSize(22).Bold()
 		})
+		if u.pairQR != nil {
+			qrRow := ui.Row(c).AlignSelf(ui.Stretch).Center().Padding(4, 8)
+			qrRow.Children(func() {
+				ui.Image(c, u.pairQR).Width(150).Height(150)
+			})
+		}
 		ui.Text(c, u.t("settings.pairing_code_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
+		if u.pairQR != nil {
+			ui.Text(c, u.t("settings.pairing_qr_hint")).FontSize(10).TextColor(c.Theme().TextMuted)
+		}
 	}
 	switch u.pairStatus {
 	case "claimed":
@@ -424,6 +552,13 @@ func (u *uiApp) hostPairing(c *ui.Context) {
 		})
 	case "completed":
 		ui.Text(c, u.t("settings.pairing_completed")).FontSize(11).TextColor(c.Theme().Accent)
+		row := ui.Row(c)
+		row.Children(func() {
+			if ui.Button(c, u.t("settings.pairing_close")).Clicked() {
+				u.resetPairing()
+			}
+		})
+	case "failed":
 		row := ui.Row(c)
 		row.Children(func() {
 			if ui.Button(c, u.t("settings.pairing_close")).Clicked() {

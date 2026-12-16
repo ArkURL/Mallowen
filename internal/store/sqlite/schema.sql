@@ -101,3 +101,18 @@ CREATE TABLE IF NOT EXISTS field_clock (
   hlc TEXT NOT NULL,
   PRIMARY KEY (entity, entity_id, field)
 );
+
+CREATE TABLE IF NOT EXISTS conflict (
+  id TEXT PRIMARY KEY,
+  entity TEXT NOT NULL,
+  entity_id TEXT NOT NULL,
+  field TEXT NOT NULL,
+  kept_value TEXT NOT NULL DEFAULT '',
+  other_value TEXT NOT NULL DEFAULT '',
+  kept_hlc TEXT NOT NULL DEFAULT '',
+  other_hlc TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  dismissed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS conflict_pair ON conflict(entity, entity_id, field, kept_hlc, other_hlc);
+CREATE INDEX IF NOT EXISTS conflict_entity ON conflict(entity, entity_id, dismissed_at);

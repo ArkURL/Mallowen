@@ -183,19 +183,36 @@ func (a *App) uploadSnapshot(ctx context.Context, client *syncer.Client) error {
 	if last > 0 && cursor-last < snapshotInterval {
 		return nil
 	}
+	return a.writeSnapshot(ctx, client, cursor)
+}
+
+// RebuildSnapshot uploads the current rows regardless of how many operations
+// piled up since the relay's last snapshot.
+func (a *App) RebuildSnapshot(ctx context.Context, client *syncer.Client) error {
+	cursor, err := a.store.SyncCursor(ctx)
+	if err != nil {
+		return err
+	}
+	if cursor <= 0 {
+		return errors.New("sync: nothing to snapshot yet")
+	}
+	return a.writeSnapshot(ctx, client, cursor)
+}
+
+func (a *App) writeSnapshot(ctx context.Context, client *syncer.Client, seq int64) error {
 	rows, err := loadSnapshot(ctx, a.store)
 	if err != nil {
 		return err
 	}
 	data, err := encodeSnapshot(snapshotPayload{
-		Version: snapshotVersion, Seq: cursor,
+		Version: snapshotVersion, Seq: seq,
 		Projects: rows.Projects, Todos: rows.Todos, Comments: rows.Comments,
 		Reminders: rows.Reminders, Attachments: rows.Attachments,
 	})
 	if err != nil {
 		return err
 	}
-	return client.PutSnapshot(ctx, cursor, data)
+	return client.PutSnapshot(ctx, seq, data)
 }
 
 func isMissing(err error) bool {

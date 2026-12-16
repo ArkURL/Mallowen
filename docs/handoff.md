@@ -1,0 +1,208 @@
+# 交接文档（给接手的 agent）
+
+> 更新于 2026-12-15。当前 main 在 `7ba50e2`，本地与 `origin/main` 同步，工作区干净。
+
+## 1. 项目一句话
+
+Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo 原生绘制，UI 组件来自 onevra，数据存在本地 SQLite。写入通过字段级 op 记录，客户端之间通过自托管 relay 同步。
+
+- 桌面端入口：`cmd/mallowen`（`mygo.json` 的 `main`）
+- 同步服务端：`cmd/mallowen-sync` + `internal/relay`
+- 客户端同步库：`internal/syncer` + `internal/app`
+- 共享协议模块：`protocol/`（`github.com/arkurl/mallowen-protocol`，根 `go.mod` 用本地 `replace` 指向 `./protocol`，仅依赖标准库）
+- 同步协议契约：`docs/sync-server-v1.md`（改动协议时同步更新它）
+- 运维文档：`docs/sync-server.md`
+
+## 2. 快速上手
+
+环境是 macOS + Go 1.27.3。本机经常需要显式给模块缓存：
+
+```sh
+export GOMODCACHE=/Users/liaoyongkun/go/pkg/mod
+```
+
+常用命令：
+
+```sh
+go test ./... -count=1                      # 根模块全部测试（当前全绿）
+(cd protocol && go test ./... -count=1)     # 共享协议模块测试（嵌套 module 不包含在 ./... 中）
+go build ./...                              # 全部包编译
+go tool mygo build -platform darwin/arm64 -skip-dmg   # 构建 App，产物在 dist/darwin-arm64/Mallowen.app
+go build -o /tmp/mallowen-sync ./cmd/mallowen-sync    # 构建 relay
+```
+
+推送（本机需要 gh 凭据）：
+
+```sh
+HOME=/Users/liaoyongkun GIT_TERMINAL_PROMPT=0 \
+  git -c credential.helper='!gh auth git-credential' push origin main
+```
+
+## 3. 代码地图
+
+| 位置 | 作用 |
+| --- | --- |
+| cmd/mallowen/main_desktop.go | 主窗口、侧边栏、outline 行、拖拽（todo_drag.go）、状态字段 `uiApp` |
+| cmd/mallowen/sync_settings.go | 同步设置页（状态卡、手动表单、自动同步调度、重试、token 清理、侧边栏 `syncFooter`） |
+| cmd/mallowen/pairing_settings.go | 配对界面与轮询（发起方 / 加入方） |
+| cmd/mallowen/device_settings.go | 已配对设备列表、刷新、撤销 |
+| cmd/mallowen/settings_view.go | 设置导航与通用布局（settingsHeader/Group/Row），打开同步页时调用 `prepareSyncSection` |
+| internal/app/app.go | App 数据模型与 CRUD、`Reload`、`MergeInboxes`、`ReparentTodo`、`MoveTodoBeside` 等 |
+| internal/app/sync.go | 客户端同步主循环 `SyncOnce` / `SyncExchange`、附件同步 `syncBlobs` |
+| internal/app/snapshot.go | 同步快照的编解码、bootstrap、410 恢复、按需上传 |
+| internal/app/import.go / backup.go / export.go | JSON 导入导出、App 内 zip 备份/恢复（与 relay 备份无关） |
+| internal/store/sqlite/ | SQLite 存储（schema、CRUD、`ApplyRemoteOps`、op 日志） |
+| protocol/ | 共享 wire 协议模块（`github.com/arkurl/mallowen-protocol`）：wire 类型与常量，仅依赖标准库；客户端与服务端共同依赖，便于后续独立 repo |
+| internal/syncer/ | HTTP 客户端、SAS、domain↔wire 转换；带 Keyring 时在客户端边界加密/解密 op、blob、快照（wire 类型来自 `protocol`） |
+| internal/e2ee/ | XChaCha20-Poly1305 数据加密、X25519 密钥信封、密钥环 `Keyring`（含轮换与旧密钥保留）、附件 keyed hash |
+| cmd/mallowen/sync_keys.go | 钥匙串里的设备 X25519 密钥对（`device-key`）与工作区密钥环（`sync-key`）、`newSyncClient`、`refreshWorkspaceKey`、`rotateWorkspaceKey` |
+| internal/relay/server.go | relay HTTP 路由与处理器（ops / blobs / snapshot / pairings / devices） |
+| internal/relay/store.go | relay 存储（device / op / blob / blob_ref / snapshot / pairing） |
+| internal/relay/pairing.go | 配对状态机、设备列表与撤销 |
+| internal/relay/backup.go | 服务端备份归档、恢复、周期备份 `BackupLoop` |
+| internal/relay/ratelimit.go | 内存 token bucket 限流 |
+| internal/i18n/ | 中英文文案；新增文案两种语言都要加 |
+| cmd/mallowen-sync/main.go | relay CLI 标志（`-backup`、`-restore`、`-backup-dir`、`-blob-quota` 等） |
+| deploy/、Dockerfile、docker-compose.yml | 部署物 |
+| docs/adr/ | 架构决策（0002 local-first sync，0004 pairing） |
+| reference/ | 只读参考项目，被 gitignore 和 .dockerignore 排除，不要修改 |
+
+## 4. 同步系统现状（最重要）
+
+### 客户端流程
+
+`App.SyncExchange(ctx, client)`（`internal/app/sync.go:42`）是核心，不碰 UI 可见状态，可放后台线程：
+
+1. `bootstrapSnapshot`：若 cursor == 0 且本地只有自动创建的 Inbox、没有任何 todo，尝试 GET 快照，成功后 `ReplaceAll` 并把 cursor 设为快照 seq（不重新记录 creation op）。
+2. push 待发送 op（每批 200，`PendingOps` → `PushOps` → `MarkOpPushed`）。
+3. pull 循环（since=cursor，limit=500）：
+   - 收到 `410 snapshot_required`：先确认本地待发送的 op 已推上去，再 `adoptSnapshot`（下载、替换行、cursor=seq），然后从新 cursor 继续拉；每轮同步最多 3 次恢复。
+   - 正常批次用 `ApplyRemoteOps` 做字段级 LWW，推进 cursor。
+4. `syncBlobs`：本地有 blob 的附件先 `HEAD /v1/blobs/{sha}`，服务端已有就跳过上传，否则 `PUT`；本地缺失的 `GET` 后写入 blob store；最后 `POST /v1/blobs/retain` 上报本设备仍持有的哈希集合。启用 E2EE 时 `syncer.Client.Keyring` 负责透明转换：op 的 `value` 变成 `{"e2ee":"<base64url 密文>"}`；blob 路径是 `HMAC-SHA256(key, "mallowen-blob-v1:"+明文sha)`，请求带 `X-Mallowen-Encrypted: 1`（relay 跳过明文哈希校验），下载按 keyring 从新到旧尝试；快照上传前加密、下载后解密。带 keyring 的客户端 fail-closed：拒绝明文 op、明文快照和明文 blob；下载 blob 解密后会校验明文 SHA-256 与请求哈希一致（明文模式同样校验），`attachments.PutBlob` 写入本地前也校验内容哈希。
+5. `uploadSnapshot`：没有快照或落后 `snapshotInterval`（默认 2000 条 op）时，把当前行 gzip 成 JSON 上传，seq 取本地 cursor。上传失败不影响同步结果。
+
+`SyncOnce` 在 `SyncExchange` 之后按 `Pulled > 0 || Adopted` 重新 `Reload` 并 `MergeInboxes`。UI 侧 `finishSync` 做同样的重载。
+
+### 快照与压缩
+
+- 快照是**客户端生成、服务端不解析**的 gzip JSON（`snapshotPayload` 版本 1），包含 projects/todos/comments/reminders/attachments 行，不含附件字节。
+- 服务端只做校验：`seq` 必须 >0 且 ≤ 当前最大 op seq（否则 409 `snapshot_ahead`）；不得比已存快照旧（409 `snapshot_stale`）；大小上限 64 MiB；每个 workspace 只留一份文件。
+- 上传成功后服务端删除 `seq <= 快照 seq` 的 op。之后 `pull since < 快照 seq` 返回 `410 snapshot_required`。
+- 客户端本地有数据但 cursor 落后时：先把本地 op 推上去（seq 会 > 快照 seq），再采用快照并从快照 seq 拉尾部，这样本地改动会被自己的 op 回放回来。相关测试：`internal/app/snapshot_test.go`（`TestSyncRecoversFromCompactedLog` 等）。
+
+### 附件治理
+
+- 单附件上限 `-max-blob`（默认 25 MiB）；工作区配额 `-blob-quota`（默认 5 GiB，0 不限），超限返回 413 `quota_exceeded`；已存在 blob 重复上传不受配额限制。
+- 引用集合：`POST /v1/blobs/retain` 替换某设备的上报集合；撤销设备会清掉它的集合。
+- GC：`maybePruneBlobs` 在 retain 时触发，最多每小时一次，删除「没有任何设备引用且创建超过 7 天」的 blob 及文件。
+- `HEAD /v1/blobs/{sha}` 让客户端跳过重复字节上传（目前每次同步每个附件一次 HEAD，可后续缓存）。
+
+### 配对与设备
+
+- 发起方 `POST /v1/pairings` 得 8 位码（5 分钟过期，只存哈希）；加入方 `POST /v1/pairings/{code}/claim` 得 claim token；双方用 `syncer.SAS`（HKDF-SHA256，6 位数字，公钥排序）核对；发起方 confirm 后，加入方带 `Authorization: Pairing <claim_token>` 调 complete 换设备 token。服务端校验非空 `public_key` 必须是 base64url 32 字节 X25519 公钥；claim 校验配对码格式（非法返回 404）并限制 device_name ≤ 80 / platform ≤ 40 字符；claim 有公钥时 confirm 必须带非空且 ≤ 16 KiB 的 `key_envelope`；同一发起设备创建新配对会取消其旧活跃会话；创建配对时顺手清理 24 小时前过期的配对记录；访问日志把 `/v1/pairings/{code}/claim` 和 `/v1/pairings/{id}` 脱敏。
+- 配对界面在 `pairing_settings.go`：发起方轮询状态，加入方填「服务器地址 + 配对码」，确认后自动写钥匙串并开始同步。发起方首次看到 `claimed` 时冻结 claimer 名称/公钥与 SAS（`pairFrozen`）；后续轮询若 claimer 公钥变化则中止配对并报错（`settings.pairing_key_changed`），confirm 始终用冻结的公钥封装 keyring，避免轮询 TOCTOU。
+- token 只在系统钥匙串（`mygo.Secrets`），测试用 `memorySecrets`（`cmd/mallowen/sync_test_helpers_test.go`）。设备 X25519 私钥（`device-key`）和工作区密钥环（`sync-key`）也在钥匙串；配对时发起方把 keyring 用 claimer 公钥封装进 `key_envelope`，加入方 complete 时拿到并用私钥打开；缺少信封的配对响应会被拒绝（`settings.pairing_key_missing`）。手动填 token 不配 keyring 则保持明文。
+- 密钥轮换：撤销其他设备后，撤销方调用 `rotateWorkspaceKey` 生成新密钥（旧密钥保留在 ring 里以解密旧数据），通过 `PUT /v1/key` 为所有活跃且带公钥的设备提交新信封；其他设备下次同步前 `refreshWorkspaceKey` 用 `GET /v1/key` 采纳新版本。设备会用 `Keyring.VerifyRotation` 校验信封版本与 workspace 版本一致、新 keyring 仍包含本地旧 current key 且 current key 已变化，伪造/替换的 keyring 会被拒绝；本地没有 keyring 的设备不会采纳信封。撤销当前设备不轮换。
+- 401/403：清除内存和钥匙串里的 token，停止重试，侧边栏显示「同步已失效 · 请重新配对」。
+
+### 限流与其它默认值
+
+- 配对 claim：按来源 IP 0.5 token/s、burst 10，并按配对码 0.05 token/s、burst 5；配对 complete 轮询单独按 IP 2 token/s、burst 30（避免正常 1 秒轮询被限流）。
+- 已认证请求：按设备，100 token/s，burst 200。超限 429 + `Retry-After: 1`。**限流是内存态**，重启归零，不支持多实例共享。
+- 客户端自动同步时机：启动、保存同步设置、本地写入后 800ms 防抖（`watchLocalChanges` 每 250ms 轮询 `App.Changes()`）、窗口重新聚焦、网络恢复；失败退避 2s/5s/15s/60s。
+- `startSync` / `scheduleSync` / `watchLocalChanges` 都在 `cmd/mallowen/sync_settings.go`；`pairingGo` / `updateUI` 统一了「有窗口走 goroutine + UI 线程，无窗口（测试）同步执行」两种模式。
+- 同步设置页顺序：状态卡 `syncHero` →（按需）手动表单 `syncManualGroup` → 配对区 `pairingGroup` → 设备列表 `deviceGroup`。未连接时只显示状态卡；已连接或正在配对才显示配对区。状态文案统一由 `syncStatus()` 生成，侧边栏和设置页共用。
+
+### relay 数据表（`internal/relay/store.go` 的 `schema`）
+
+workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_envelope`）、op（自增 seq，唯一 workspace+op_id）、blob、blob_ref(device_id, sha256)、snapshot（每 workspace 一行）、pairing。schema 通过 `PRAGMA user_version` 做版本化迁移（`internal/relay/store.go` 的 `migrations`，当前版本 2：v2 增加设备公钥/信封和 workspace key_version）；新增迁移只能追加，不能改已发布的版本；打开比当前构建更新的库会报错拒绝。
+
+### 备份
+
+- `-backup <zip>` 一次性归档；`-restore <zip> [-force]` 停服恢复；`-backup-dir` + `-backup-every`(24h) + `-backup-keep`(7) 自动备份。
+- 归档：`manifest.json`（version 1、workspace、created_at）、`mallowen-sync.db`、`blobs/`（含 `blobs/snapshots`）。
+- `Store.BackupTo` 先 `PRAGMA wal_checkpoint(TRUNCATE)` 再复制文件；归档前用只读连接跑 `PRAGMA quick_check`。SQLite 插件拒绝了 `VACUUM INTO`（SQLITE_AUTH），不要再试。
+- 恢复前校验 manifest 版本和数据库里有 workspace；未加 `-force` 且目标 db 或 blobs 非空时拒绝；恢复会清 `-wal`/`-shm` 后原子替换 db，并替换整个 blob 目录。
+
+## 5. 测试与调试方法
+
+- 测试全部是 `go test`，最常用：`go test ./internal/relay ./internal/app ./cmd/mallowen -count=1`。
+- App 层不依赖 UI：`newTestApp(t)`（`internal/app/export_test.go`）、`newTestAppWithAttachments`（`internal/app/data_backup_test.go`）；跨设备同步测试见 `internal/app/sync_e2e_test.go`、`snapshot_test.go`、`inbox_sync_test.go`、`sync_blob_retain_test.go`。
+- relay 测试 helper：`newTestRelay(t, maxBlob)`（`internal/relay/server_test.go`）、`newBlobRelay`、`newLimitedRelay`、`newSyncRelay`（`cmd/mallowen/sync_settings_test.go`）。
+- **UI 截图预览工作流**（改界面时常用）：
+  1. 在 `cmd/mallowen/` 临时写 `tmp_*_test.go`（带 `//go:build darwin || windows || linux`），用 `previewUI(t)` 拿无头 `uiApp`，`ui.NewTester(u.settingsView, 980, 780)`，`styleTester(tt)`，`tt.Frame()`，`savePreview(t, tt, "/tmp/xxx.png")`；
+  2. 用 ViewImage 看 PNG（注意 ViewImage 只接受 image_path）；
+  3. 测试跑完记得删掉临时文件。
+  `previewUI` 里 `u.win == nil`，所以 `pairingGo`/`updateUI` 同步执行、网络请求要小心（不要把真实网络调用放进渲染路径，`settingsSync` 里的设备自动加载用 `u.win != nil` 做了保护）。
+- 捕获用户操作的测试写法参考 `cmd/mallowen/sync_settings_test.go`、`todo_drag_test.go`（`tt.Move/Press/Release`、`tt.Find`、`tt.HasText`）。
+- 同步设置页测试：`TestSyncSettingsView` 会检查未连接/手动/已连接/失效四种状态下的文案。
+- 服务端真实跑通：`go build -o /tmp/relay/mallowen-sync ./cmd/mallowen-sync`，把 `libSqlitecore.so/dylib` 放同目录，或设 `MYGO_NATIVE_SQLITECORE`。本机已有 `.mygo/dev/darwin-arm64/Mallowen Dev.app/Contents/Resources/libSqlitecore.dylib` 可直接复制。
+
+## 6. 约定与坑
+
+1. **原生 SQLite 库**：`mygo/plugins/sqlite` 是 Zig 编译的共享库，不是 cgo。二进制运行时需要 `libSqlitecore.so/dylib` 在可执行文件旁或 `MYGO_NATIVE_SQLITECORE` 指向它；Dockerfile 会下载（URL 和 sha256 来自模块里的 `mygo-plugin.json`，升级 mygo 时需同步更新）；systemd 单元已指向 `/usr/local/lib/mallowen-sync/libSqlitecore.so`。
+2. **渲染期不要做副作用**（网络/写库），除非有无头守卫（如 `u.win != nil`）。
+3. 文案：`internal/i18n/i18n.go` 和 `internal/i18n/settings.go` 都有中文和英文两份映射，加 key 两边都要加；别和已有 key 重名。
+4. 提交信息用 Conventional Commits（`feat:` / `fix:`），正文用 `-` 列点；已有历史可参考。
+5. 不要把 `dist/`、`.mygo/`、`reference/`、仓库根下自带的 `mallowen` 二进制提交或打进 Docker（都已在 .gitignore/.dockerignore）。
+6. 工作区里的 `reference/`（约 237MB）只是只读参考，不是产品代码。
+7. 同步页状态与文案只从 `syncStatus()` 取，不要另写一套 switch；配对区在未连接且没有配对动作时不渲染。
+8. `snapshotInterval` 是包级变量（默认 2000），测试通过临时调小它来触发快照上传，测试结束记得恢复。
+9. relay 的限流、blob GC 的「上次 GC 时间」都在内存里；单实例自托管假设。
+10. 服务端不解析快照内容，任何新的快照字段都要兼容旧版本（`snapshotVersion`）和损坏时的回退（`bootstrapSnapshot` 会静默回退到 0 回放）。
+
+## 7. 待办（P1 → P3）
+
+### P1：同步 v1 上线前
+
+- [x] **Docker 镜像真实构建验证**：已验证 `docker build -t mallowen-sync:local .`、`docker compose config` 和容器内启动（`/healthz` 返回 `ok`，首次启动打印 token 并生成初始备份）。
+- [x] **可观测性**：已完成请求 ID（`X-Request-Id` 回显或生成）、JSON 结构化访问/错误/备份日志，以及 `/metrics` 暴露的基础计数器（请求数、5xx、并发、ops 推拉、blob 上传下载、uptime）。
+- [x] **数据库迁移版本**：relay 与本地 store 都已改为 `PRAGMA user_version` 版本化迁移（`migrations` 切片 + 拒绝新版本库），后续 schema 变更追加新版本即可。
+- [x] **配对体验**：已完成配对二维码（`mallowen://pair?...`，`github.com/skip2/go-qrcode` 渲染为位图）、设备重命名（`PATCH /v1/devices/{id}` + 设备列表内联编辑）、设备列表标出「当前设备」（`GET /v1/devices` 返回 `current`）。
+- [x] **同步细节**：侧边栏和同步页显示待推送 op 数（`App.PendingCount` + 本地变更/同步后刷新）；同步页提供「重建快照」（`App.RebuildSnapshot`，relay 允许同 seq 重传）；已确认存在的附件哈希缓存在 `App` 内存中，后续同步跳过 HEAD（rebase 时清空）。
+
+### P2：同步体验完善
+
+- [x] **冲突可见**：本地新增 `conflict` 表（schema 迁移 v2），`ApplyRemoteOps` 在远端 op 与当前字段值不同时记录保留/被覆盖两个版本（仅用户可见字段）；任务详情面板显示冲突卡片并可「知道了」忽略；`App.Conflicts` / `DismissConflict` 提供数据层。
+- [x] **E2EE**：已实现 `internal/e2ee`（XChaCha20-Poly1305、X25519 信封、`Keyring` 轮换）；配对下发 keyring 信封（`PairingStatus`/`PairingCompleted` 带 `key_envelope`，设备表保存公钥/信封）；客户端在 `syncer.Client` 边界加密 op 值（`{"e2ee":"..."}`）、附件（keyed 路径 + 密文 + `X-Mallowen-Encrypted` 头）和快照；新增 `GET/PUT /v1/key`，撤销其他设备时轮换密钥并为剩余设备重封；relay 迁移 v2。相关测试：`internal/e2ee/e2ee_test.go`、`internal/app/e2ee_test.go`、`internal/relay/key_test.go`、`cmd/mallowen/sync_keys_test.go`（含伪造轮换信封被拒绝、配对 claimer 公钥冻结/变更中止的回归测试）。
+- [ ] **任务列表 #10「云同步」**：仍为 in_progress，可继续挂着或拆分。
+
+### P3：暂缓 / 超出 v1
+
+- [ ] **多 workspace / 多用户 / 共享空间**：超出 v1 范围。
+- [ ] **Android 技术验证**（任务 #4，已推迟）。
+- [ ] **Google Drive / WebDAV 加密备份**：已决定暂不做；若要做只作为备份适配器，不走主同步。
+
+## 8. 重要函数索引
+
+同步：
+- `internal/app/sync.go`: `SyncOnce`、`SyncExchange`、`syncBlobs`
+- `internal/app/snapshot.go`: `bootstrapSnapshot`、`adoptSnapshot`、`uploadSnapshot`、`applySnapshot`、`encodeSnapshot`/`decodeSnapshot`
+- `internal/app/app.go`: `MergeInboxes`、`Changes`、`SetSyncedAt`
+- `internal/syncer/client.go`: `PushOps`、`PullOps`、`Snapshot`、`SnapshotSeq`、`PutSnapshot`、`PutBlob`/`GetBlob`/`HasBlob`/`RetainBlobs`、`WorkspaceKey`/`UpdateWorkspaceKey`
+- `internal/e2ee/e2ee.go`: `Keyring`、`Seal`/`OpenKeyring`、`Encrypt`/`Decrypt`、`BlobKey`
+- `cmd/mallowen/sync_keys.go`: `deviceKey`、`ensureKeyring`、`newSyncClient`、`refreshWorkspaceKey`、`rotateWorkspaceKey`
+- `internal/syncer/pairing.go`: `SAS`
+- `cmd/mallowen/sync_settings.go`: `syncConfigured`、`loadSyncToken`、`scheduleSync`、`watchLocalChanges`、`startSync`、`finishSync`、`syncFailed`、`scheduleRetry`、`syncNow`、`saveSyncConfig`、`disconnectSync`、`detachSyncAfterDataChange`、`forgetSyncToken`、`syncStatus`、`settingsSync`、`syncHero`、`syncManualGroup`、`prepareSyncSection`、`syncFooter`
+- `cmd/mallowen/pairing_settings.go`: `startPairingHost`、`startPairingJoin`、`confirmPairingHost`、`cancelPairingHost`、`pairingURI`、`pairingQR`、`refreshPairQR`、`pairingGroup`、`pairingPanel`
+- `cmd/mallowen/device_settings.go`: `loadDevices`、`startRenameDevice`、`saveDeviceName`、`revokeDevice`、`deviceGroup`
+- `cmd/mallowen/settings_view.go`: `settingsNav`、`openSettings`、`settingsHeader`、`settingsGroup`、`settingsRow`
+
+服务端：
+- `internal/relay/server.go`: `snapshot`/`getSnapshot`/`putSnapshot`、`blob`/`putBlob`/`getBlob`/`retainBlobs`、`ops` 的 `push`/`pull`（410 判断）、`pairings`、`devices`、`workspaceKey`、`authenticate`（限流入口）
+- `internal/relay/store.go`: `PushOps`、`PullOps`、`DeleteOpsThrough`、`MaxOpSeq`、`LatestSnapshot`、`SaveSnapshot`、`BlobBytes`、`ReplaceBlobRefs`、`PruneBlobs`、`DeviceKey`、`RotateWorkspaceKey`、`BackupTo`
+- `internal/relay/backup.go`: `BackupArchive`、`RestoreArchive`、`BackupLoop`、`pruneBackups`
+- `internal/relay/pairing.go`: `CreatePairing`、`ClaimPairing`、`ConfirmPairing`、`CompletePairing`
+- `cmd/mallowen-sync/main.go`: `-backup`/`-restore`/`-force`/`-backup-dir`/`-backup-every`/`-backup-keep`/`-blob-quota` 等
+
+## 9. 最近提交
+
+```text
+7ba50e2 feat: add relay deployment and automatic backups
+7e36608 feat: harden sync and simplify the sync settings
+6129c9d feat: bootstrap new devices from sync snapshots
+b229063 feat: merge inboxes across devices and manage paired devices
+089c981 feat: finish self-hosted sync client and device pairing
+```
+
+更早的：拖拽重排（d2af8d3）、relay 服务端（2351f82）、同步客户端与 v1 契约（d9df81c、135b7c9）。

@@ -110,18 +110,36 @@ address as the sync server.
 ## Endpoints
 
 - "GET /healthz" returns "ok" without authentication.
-- "POST /v1/ops" and "GET /v1/ops" exchange operations.
+- "GET /metrics" returns process-local Prometheus text counters (requests,
+  5xx errors, in-flight requests, ops pushed/pulled, blobs uploaded/downloaded,
+  uptime) without authentication.
+- Every response carries "X-Request-Id"; a client-supplied one is echoed when
+  short and printable, otherwise the relay generates one. Access and error
+  logs are JSON lines with request_id, method, path, status, duration_ms,
+  bytes, and device_id/error when present. Pairing codes and session ids in
+  paths are redacted to "{code}" / "{id}" in logs.
+- "POST /v1/ops" and "GET /v1/ops" exchange operations. With E2EE the field
+  values are sealed JSON wrappers; the relay never sees plaintext content.
 - "PUT /v1/blobs/{sha256}" and "GET /v1/blobs/{sha256}" exchange attachments.
+  With E2EE the path is a keyed hash and the body is ciphertext, marked with
+  X-Mallowen-Encrypted: 1 so the relay skips the plaintext hash check.
+- "GET /v1/key" returns the device's sealed keyring envelope and
+  "PUT /v1/key" publishes a rotated keyring for every active device.
 - "POST /v1/pairings", claim, status, confirm and complete pair a device.
-- "GET /v1/devices" and "DELETE /v1/devices/{id}" list and revoke devices.
+- "GET /v1/devices" lists devices (with "current": true on the caller's own
+  device and its public_key), "PATCH /v1/devices/{id}" renames one, and
+  "DELETE /v1/devices/{id}" revokes one.
+- The trusted device shows the pairing code with a QR code encoding
+  "mallowen://pair?url=...&code=...&name=...".
 - "HEAD /v1/blobs/{sha256}" lets a client skip an upload it already made, and
   "POST /v1/blobs/retain" records which attachments a device still holds so
   unreferenced blobs can be pruned after seven days.
-- Rate limits: pairing claims are limited per address, and authenticated
+- Rate limits: pairing claims are limited per address and per code, pairing
+  completion polls use a separate address limit, and authenticated
   requests per device. Over-limit calls return 429 rate_limited.
 - "PUT /v1/snapshot" stores a snapshot a client produced; "GET" and "HEAD"
   serve it with the sequence it covers. The relay never opens the file, so it
-  holds no todo semantics and stays compatible with E2EE later. A new device
+  holds no todo semantics and stores E2EE ciphertext unchanged. A new device
   downloads the snapshot, sets its cursor to that sequence, and pulls the tail
   instead of replaying the whole log. Uploading a snapshot deletes the
   operations it covers; a device whose cursor is older receives 410
@@ -144,7 +162,11 @@ history so the current data uploads to the new server.
 Settings → Sync → Pair devices creates an 8-character code on the trusted
 device, or joins with one. Both devices show a six-digit security code; the
 trusted device confirms only when the numbers match, and the joining device
-saves its new token to the keychain automatically.
+saves its new token to the keychain automatically. Pairing also transfers the
+workspace keyring: the trusted device seals it to the joining device's X25519
+public key and the joining device opens it after completing the pairing, so
+ops, attachments and snapshots travel encrypted from then on. The keyring and
+the device's X25519 private key live in the keychain, never in SQLite.
 
 Each device used to create its own Inbox before pairing. After the first
 sync the extra Inbox projects are merged into the oldest one on every device,
@@ -155,8 +177,12 @@ sync, which skips replaying the operation log; a device that already has work
 pushes it instead. Afterwards the client refreshes the snapshot when the
 relay has none, or once 2,000 operations have piled up after it.
 
-The sync settings also list the paired devices and revoke them. Revoking the
-current device signs this Mac out; the local data stays.
+The sync settings also list the paired devices and revoke them. Revoking
+another device rotates the workspace keyring: the revoking device mints a new
+current key, keeps older keys in the ring so existing ciphertext stays
+readable, and publishes fresh envelopes for the remaining devices through
+PUT /v1/key. Each device adopts a newer envelope on its next sync. Revoking
+the current device signs this Mac out; the local data stays.
 
 The app syncs at launch, after saving the sync settings, after local writes
 once they have been quiet for about a second, when the window gains focus,
@@ -214,5 +240,5 @@ move a single user's data between apps.
 
 ## Not implemented yet
 
-- Request ids, structured logs and metrics.
-- E2EE.
+- Shared workspaces, roles and invitations.
+- WebDAV as a file transport or backup target.

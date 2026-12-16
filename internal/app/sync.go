@@ -104,7 +104,7 @@ func (a *App) SyncExchange(ctx context.Context, client *syncer.Client) (SyncResu
 			return result, err
 		}
 		if len(pulled.Ops) > 0 {
-			if err := a.store.ApplyRemoteOps(ctx, pulled.DomainOps()); err != nil {
+			if err := a.store.ApplyRemoteOps(ctx, syncer.DomainOps(pulled)); err != nil {
 				return result, err
 			}
 			result.Pulled += len(pulled.Ops)
@@ -151,11 +151,15 @@ func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
 		}
 		referenced = append(referenced, meta.Sha256)
 		if a.attachments.Has(meta.Sha256) {
+			if a.blobIsKnown(meta.Sha256) {
+				continue
+			}
 			present, err := client.HasBlob(ctx, meta.Sha256)
 			if err != nil {
 				return err
 			}
 			if present {
+				a.markBlobKnown(meta.Sha256)
 				continue
 			}
 			_, data, err := a.attachments.Get(ctx, meta.ID)
@@ -169,12 +173,14 @@ func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
 				}
 				return err
 			}
+			a.markBlobKnown(meta.Sha256)
 			continue
 		}
 		data, err := client.GetBlob(ctx, meta.Sha256)
 		if err != nil {
 			var api *syncer.APIError
 			if errors.As(err, &api) && api.StatusCode == 404 {
+				a.forgetBlob(meta.Sha256)
 				continue
 			}
 			return err
@@ -182,7 +188,41 @@ func (a *App) syncBlobs(ctx context.Context, client *syncer.Client) error {
 		if err := a.attachments.PutBlob(meta.Sha256, data); err != nil {
 			return err
 		}
+		a.markBlobKnown(meta.Sha256)
 	}
 	// Tell the relay what this device still holds so it can prune the rest.
 	return client.RetainBlobs(ctx, referenced)
 }
+
+// blobIsKnown reports whether this app already confirmed the relay holds the
+// hash, so the next sync can skip its HEAD request.
+func (a *App) blobIsKnown(sha string) bool {
+	a.blobMu.Lock()
+	defer a.blobMu.Unlock()
+	return a.blobKnown[sha]
+}
+
+func (a *App) markBlobKnown(sha string) {
+	a.blobMu.Lock()
+	if a.blobKnown == nil {
+		a.blobKnown = map[string]bool{}
+	}
+	a.blobKnown[sha] = true
+	a.blobMu.Unlock()
+}
+
+func (a *App) forgetBlob(sha string) {
+	a.blobMu.Lock()
+	delete(a.blobKnown, sha)
+	a.blobMu.Unlock()
+}
+
+func (a *App) clearBlobCache() {
+	a.blobMu.Lock()
+	a.blobKnown = nil
+	a.blobMu.Unlock()
+}
+
+// ResetBlobCache forgets which attachment hashes the relay confirmed, so the
+// next sync checks the relay again. Key rotation changes the blob names.
+func (a *App) ResetBlobCache() { a.clearBlobCache() }

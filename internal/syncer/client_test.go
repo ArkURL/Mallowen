@@ -2,6 +2,8 @@ package syncer
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,10 +12,11 @@ import (
 	"testing"
 
 	"github.com/arkurl/Mallowen/internal/domain"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
 
 func TestPushOps(t *testing.T) {
-	var got PushRequest
+	var got protocol.PushRequest
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/ops" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
@@ -24,7 +27,7 @@ func TestPushOps(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 			t.Errorf("decode: %v", err)
 		}
-		_ = json.NewEncoder(w).Encode(PushResult{Accepted: []OpSeq{{ID: "a", Seq: 7}}})
+		_ = json.NewEncoder(w).Encode(protocol.PushResult{Accepted: []protocol.OpSeq{{ID: "a", Seq: 7}}})
 	}))
 	defer srv.Close()
 
@@ -55,8 +58,8 @@ func TestPullOps(t *testing.T) {
 		if r.URL.Query().Get("since") != "5" || r.URL.Query().Get("limit") != "100" {
 			t.Errorf("query = %q", r.URL.RawQuery)
 		}
-		_ = json.NewEncoder(w).Encode(PullResult{
-			Ops:     []Op{{ID: "r1", Entity: "todo", EntityID: "t", Field: "title", Value: `"x"`, HLC: "2.0.other", ServerSeq: 6}},
+		_ = json.NewEncoder(w).Encode(protocol.PullResult{
+			Ops:     []protocol.Op{{ID: "r1", Entity: "todo", EntityID: "t", Field: "title", Value: `"x"`, HLC: "2.0.other", ServerSeq: 6}},
 			Next:    6,
 			HasMore: false,
 		})
@@ -74,7 +77,7 @@ func TestPullOps(t *testing.T) {
 	if result.Next != 6 || len(result.Ops) != 1 {
 		t.Fatalf("result = %+v", result)
 	}
-	ops := result.DomainOps()
+	ops := DomainOps(result)
 	if len(ops) != 1 || !ops[0].Remote || ops[0].ServerSeq != 6 {
 		t.Fatalf("domain ops = %+v", ops)
 	}
@@ -82,17 +85,19 @@ func TestPullOps(t *testing.T) {
 
 func TestSnapshotAndBlob(t *testing.T) {
 	blob := []byte("picture")
+	sum := sha256.Sum256(blob)
+	blobSHA := hex.EncodeToString(sum[:])
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/snapshot":
-			w.Header().Set(SnapshotSeqHeader, "42")
+			w.Header().Set(protocol.SnapshotSeqHeader, "42")
 			_, _ = w.Write([]byte("sqlite bytes"))
-		case r.Method == http.MethodPut && r.URL.Path == "/v1/blobs/abc123":
+		case r.Method == http.MethodPut && r.URL.Path == "/v1/blobs/"+blobSHA:
 			body, _ := io.ReadAll(r.Body)
 			if string(body) != string(blob) {
 				t.Errorf("blob body = %q", body)
 			}
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/blobs/abc123":
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/blobs/"+blobSHA:
 			_, _ = w.Write(blob)
 		default:
 			http.NotFound(w, r)
@@ -110,10 +115,10 @@ func TestSnapshotAndBlob(t *testing.T) {
 	if snap.Seq != 42 || string(snap.Data) != "sqlite bytes" {
 		t.Fatalf("snapshot = %+v", snap)
 	}
-	if err := client.PutBlob(context.Background(), "abc123", blob); err != nil {
+	if err := client.PutBlob(context.Background(), blobSHA, blob); err != nil {
 		t.Fatal(err)
 	}
-	got, err := client.GetBlob(context.Background(), "abc123")
+	got, err := client.GetBlob(context.Background(), blobSHA)
 	if err != nil {
 		t.Fatal(err)
 	}

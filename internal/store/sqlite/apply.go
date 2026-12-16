@@ -41,15 +41,26 @@ var remoteTextFields = map[string]bool{
 	"timezone": true, "channels": true,
 }
 
+// conflictFields are the user-visible fields worth showing when two devices
+// overwrite each other. Internal ordering and lifecycle fields are skipped.
+var conflictFields = map[string]bool{
+	"name": true, "color": true, "title": true, "note_md": true, "tags": true,
+	"status": true, "priority": true, "due_at": true, "start_at": true,
+	"body_md": true, "fire_at": true, "timezone": true, "channels": true,
+}
+
 // ApplyRemoteOps applies a pulled batch with field-level LWW. Stale operations
 // are ignored; accepted ones update their entity, field clock and remote op
-// log in one transaction.
+// log in one transaction. When an incoming operation disagrees with the
+// stored value of a visible field, a conflict row records both versions.
 func (s *Store) ApplyRemoteOps(ctx context.Context, ops []domain.Op) error {
 	if len(ops) == 0 {
 		return nil
 	}
 	clocks := make(map[string]string)
-	stmts := make([]mysqlite.Statement, 0, len(ops)*3)
+	values := make(map[string]string)
+	valueLoaded := make(map[string]bool)
+	stmts := make([]mysqlite.Statement, 0, len(ops)*4)
 	for _, o := range ops {
 		if o.ID == "" {
 			return fmt.Errorf("remote op has no id")
@@ -67,8 +78,39 @@ func (s *Store) ApplyRemoteOps(ctx context.Context, ops []domain.Op) error {
 			}
 			clocks[key] = current
 		}
-		if current != "" && op.Compare(current, o.HLC) >= 0 {
-			continue
+		if current != "" {
+			cmp := op.Compare(current, o.HLC)
+			if cmp == 0 {
+				continue
+			}
+			if _, syncable := remoteFields[o.Entity][o.Field]; syncable && conflictFields[o.Field] {
+				if !valueLoaded[key] {
+					val, found, err := s.currentFieldValue(ctx, o.Entity, o.EntityID, o.Field)
+					if err != nil {
+						return err
+					}
+					if found {
+						values[key] = val
+					}
+					valueLoaded[key] = found
+				}
+				if valueLoaded[key] && !sameFieldValue(o.Field, values[key], o.Value) {
+					kept, other := values[key], o.Value
+					keptHLC, otherHLC := current, o.HLC
+					if cmp < 0 {
+						kept, other = o.Value, values[key]
+						keptHLC, otherHLC = o.HLC, current
+					}
+					stmts = append(stmts, mysqlite.Statement{
+						SQL: `INSERT OR IGNORE INTO conflict(id, entity, entity_id, field, kept_value, other_value, kept_hlc, other_hlc, created_at, dismissed_at)
+							VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+						Args: []any{domain.NewID(), o.Entity, o.EntityID, o.Field, kept, other, keptHLC, otherHLC, time.Now().UnixMicro()},
+					})
+				}
+			}
+			if cmp > 0 {
+				continue
+			}
 		}
 		var entityStmts []mysqlite.Statement
 		var err error
@@ -93,12 +135,64 @@ func (s *Store) ApplyRemoteOps(ctx context.Context, ops []domain.Op) error {
 			Args: []any{o.Entity, o.EntityID, o.Field, o.HLC},
 		})
 		clocks[key] = o.HLC
+		values[key] = o.Value
+		valueLoaded[key] = true
 	}
 	if len(stmts) == 0 {
 		return nil
 	}
 	_, err := s.db.Transaction(ctx, stmts)
 	return err
+}
+
+// currentFieldValue reads a stored field as the same JSON value an operation
+// carries, so incoming and stored values can be compared directly.
+func (s *Store) currentFieldValue(ctx context.Context, entity, entityID, field string) (string, bool, error) {
+	col, ok := remoteFields[entity][field]
+	if !ok {
+		return "", false, nil
+	}
+	rows, err := s.db.Query(ctx, "SELECT "+col+" FROM "+entity+" WHERE id = ?", entityID)
+	if err != nil {
+		return "", false, err
+	}
+	if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
+		return "", false, nil
+	}
+	var raw []byte
+	if remoteTextFields[field] {
+		raw, err = json.Marshal(asString(rows.Values[0][0]))
+	} else {
+		raw, err = json.Marshal(asInt(rows.Values[0][0]))
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(raw), true, nil
+}
+
+func decodeFieldValue(field, raw string) (any, bool) {
+	if remoteTextFields[field] {
+		var text string
+		if err := json.Unmarshal([]byte(raw), &text); err != nil {
+			return nil, false
+		}
+		return text, true
+	}
+	var number int64
+	if err := json.Unmarshal([]byte(raw), &number); err != nil {
+		return nil, false
+	}
+	return number, true
+}
+
+func sameFieldValue(field, a, b string) bool {
+	va, okA := decodeFieldValue(field, a)
+	vb, okB := decodeFieldValue(field, b)
+	if !okA || !okB {
+		return a == b
+	}
+	return va == vb
 }
 
 func createdStatements(o domain.Op) ([]mysqlite.Statement, error) {

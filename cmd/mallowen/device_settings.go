@@ -19,6 +19,7 @@ type pairedDevice struct {
 	Platform   string
 	LastSeenAt int64
 	RevokedAt  int64
+	Current    bool
 }
 
 func (u *uiApp) loadDevices() {
@@ -45,6 +46,7 @@ func (u *uiApp) loadDevices() {
 				u.devices = append(u.devices, pairedDevice{
 					ID: d.ID, Name: d.Name, Platform: d.Platform,
 					LastSeenAt: d.LastSeenAt, RevokedAt: d.RevokedAt,
+					Current: d.Current,
 				})
 			}
 			u.devicesLoaded = true
@@ -69,16 +71,72 @@ func (u *uiApp) revokeDevice(device pairedDevice) {
 		return
 	}
 	id := device.ID
+	current := device.Current
 	u.devicesBusy = true
 	u.devicesError = ""
 	u.pairingGo(func() {
-		err := client.RevokeDevice(context.Background(), id)
+		ctx := context.Background()
+		err := client.RevokeDevice(ctx, id)
+		rotated := false
+		if err == nil && !current {
+			rotated, err = u.rotateWorkspaceKey(ctx, client)
+		}
+		u.updateUI(func() {
+			u.devicesBusy = false
+			if err != nil {
+				u.devicesError = err.Error()
+			}
+			if rotated {
+				u.app.ResetBlobCache()
+			}
+			u.loadDevices()
+			if rotated {
+				u.syncNow()
+			}
+		})
+	})
+}
+
+func (u *uiApp) startRenameDevice(device pairedDevice) {
+	if u.devicesBusy {
+		return
+	}
+	u.deviceEditing = device.ID
+	u.deviceDraft = device.Name
+	u.devicesError = ""
+}
+
+func (u *uiApp) cancelRenameDevice() {
+	u.deviceEditing = ""
+	u.deviceDraft = ""
+}
+
+func (u *uiApp) saveDeviceName(device pairedDevice) {
+	if u.devicesBusy {
+		return
+	}
+	name := strings.TrimSpace(u.deviceDraft)
+	if name == "" {
+		u.devicesError = u.t("settings.devices_name_empty")
+		return
+	}
+	client, err := syncer.NewClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
+	if err != nil {
+		u.devicesError = err.Error()
+		return
+	}
+	id := device.ID
+	u.devicesBusy = true
+	u.devicesError = ""
+	u.pairingGo(func() {
+		err := client.RenameDevice(context.Background(), id, name)
 		u.updateUI(func() {
 			u.devicesBusy = false
 			if err != nil {
 				u.devicesError = err.Error()
 				return
 			}
+			u.cancelRenameDevice()
 			u.loadDevices()
 		})
 	})
@@ -117,19 +175,49 @@ func (u *uiApp) deviceGroup(c *ui.Context) {
 		}
 		for _, device := range u.devices {
 			row := ui.Row(c).AlignSelf(ui.Stretch).Padding(13, 7).Gap(10)
-			row.Children(func() {
-				ui.Column(c).Grow(1).Gap(2).Children(func() {
-					ui.Text(c, device.Name).FontSize(12)
-					meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
-					ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
+			if u.deviceEditing == device.ID {
+				row.Children(func() {
+					ui.Column(c).Grow(1).Gap(4).Children(func() {
+						in := ui.TextInput(c, &u.deviceDraft).AlignSelf(ui.Stretch).Height(28)
+						in.OnSubmit(func() { u.saveDeviceName(device) })
+						meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
+						ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
+					})
+					if ui.Button(c, u.t("settings.devices_save")).Disabled(u.devicesBusy).Clicked() {
+						u.saveDeviceName(device)
+					}
+					if ui.Button(c, u.t("settings.pairing_cancel")).Disabled(u.devicesBusy).Clicked() {
+						u.cancelRenameDevice()
+					}
 				})
-				if device.RevokedAt != 0 {
-					ui.Text(c, u.t("settings.devices_revoked")).FontSize(9.5).
-						TextColor(c.Theme().TextMuted).Padding(2, 6).Radius(5).Background(c.Theme().Surface)
-				} else if ui.Button(c, u.t("settings.devices_revoke")).Disabled(u.devicesBusy).Clicked() {
-					u.revokeDevice(device)
-				}
-			})
+			} else {
+				row.Children(func() {
+					ui.Column(c).Grow(1).Gap(2).Children(func() {
+						nameRow := ui.Row(c).Gap(6)
+						nameRow.Children(func() {
+							ui.Text(c, device.Name).FontSize(12)
+							if device.Current {
+								ui.Text(c, u.t("settings.devices_current")).FontSize(9.5).
+									TextColor(c.Theme().Accent).Padding(2, 6).Radius(5).
+									Background(c.Theme().Accent.Alpha(0.10))
+							}
+						})
+						meta := device.Platform + " · " + u.deviceSeen(device.LastSeenAt)
+						ui.Text(c, meta).FontSize(9.5).TextColor(c.Theme().TextMuted)
+					})
+					if device.RevokedAt != 0 {
+						ui.Text(c, u.t("settings.devices_revoked")).FontSize(9.5).
+							TextColor(c.Theme().TextMuted).Padding(2, 6).Radius(5).Background(c.Theme().Surface)
+					} else {
+						if ui.Button(c, u.t("settings.devices_rename")).Disabled(u.devicesBusy).Clicked() {
+							u.startRenameDevice(device)
+						}
+						if ui.Button(c, u.t("settings.devices_revoke")).Disabled(u.devicesBusy).Clicked() {
+							u.revokeDevice(device)
+						}
+					}
+				})
+			}
 			ui.Divider(c)
 		}
 	})

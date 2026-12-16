@@ -15,7 +15,7 @@ import (
 	mysqlite "github.com/egoist/mygo/plugins/sqlite"
 
 	"github.com/arkurl/Mallowen/internal/domain"
-	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
 
 var (
@@ -24,6 +24,11 @@ var (
 	ErrNotFound     = errors.New("relay: not found")
 	// ErrSnapshotStale means an upload is older than the stored snapshot.
 	ErrSnapshotStale = errors.New("relay: snapshot is older than the stored one")
+	// ErrKeyVersion means a key rotation did not carry the next version.
+	ErrKeyVersion = errors.New("relay: key version conflict")
+	// ErrInvalidKeyUpdate means a key rotation is missing or has an unknown
+	// device envelope.
+	ErrInvalidKeyUpdate = errors.New("relay: invalid key update")
 )
 
 // Device is an authenticated sync client.
@@ -41,33 +46,91 @@ type Store struct {
 	path      string
 }
 
-var schema = []string{
-	"CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
-	"CREATE TABLE IF NOT EXISTS device (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, revoked_at INTEGER NOT NULL DEFAULT 0)",
-	"CREATE TABLE IF NOT EXISTS op (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, op_id TEXT NOT NULL, device_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, hlc TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(workspace_id, op_id))",
-	"CREATE INDEX IF NOT EXISTS op_workspace_seq ON op(workspace_id, seq)",
-	"CREATE TABLE IF NOT EXISTS blob (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL)",
-	"CREATE TABLE IF NOT EXISTS blob_ref (device_id TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(device_id, sha256))",
-	"CREATE INDEX IF NOT EXISTS blob_ref_sha ON blob_ref(sha256)",
-	"CREATE TABLE IF NOT EXISTS snapshot (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, blob_path TEXT NOT NULL, created_at INTEGER NOT NULL)",
-	"CREATE TABLE IF NOT EXISTS pairing (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, code_hash BLOB NOT NULL UNIQUE, initiator_device TEXT NOT NULL, initiator_public_key TEXT NOT NULL DEFAULT '', claimer_name TEXT NOT NULL DEFAULT '', claimer_platform TEXT NOT NULL DEFAULT '', claimer_public_key TEXT NOT NULL DEFAULT '', claim_token_hash BLOB, status TEXT NOT NULL, key_envelope TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0)",
-	"CREATE INDEX IF NOT EXISTS pairing_code ON pairing(code_hash)",
-	"CREATE INDEX IF NOT EXISTS pairing_claim ON pairing(claim_token_hash)",
+// migration upgrades the relay schema to a version. Versions are recorded in
+// SQLite's user_version pragma, so each upgrade runs once in order.
+type migration struct {
+	version    int
+	statements []string
 }
 
-// OpenStore opens the relay database and creates its schema and single
-// workspace when missing.
+// migrations is append-only: add new versions at the end and never edit a
+// released one. Version 1 is the baseline schema; existing databases without
+// a user_version pass through it harmlessly because every statement is
+// idempotent.
+var migrations = []migration{
+	{version: 1, statements: []string{
+		"CREATE TABLE IF NOT EXISTS workspace (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS device (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, name TEXT NOT NULL, platform TEXT NOT NULL, token_hash BLOB NOT NULL UNIQUE, created_at INTEGER NOT NULL, last_seen_at INTEGER NOT NULL, revoked_at INTEGER NOT NULL DEFAULT 0)",
+		"CREATE TABLE IF NOT EXISTS op (seq INTEGER PRIMARY KEY AUTOINCREMENT, workspace_id TEXT NOT NULL, op_id TEXT NOT NULL, device_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, hlc TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(workspace_id, op_id))",
+		"CREATE INDEX IF NOT EXISTS op_workspace_seq ON op(workspace_id, seq)",
+		"CREATE TABLE IF NOT EXISTS blob (sha256 TEXT PRIMARY KEY, bytes INTEGER NOT NULL, created_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS blob_ref (device_id TEXT NOT NULL, sha256 TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(device_id, sha256))",
+		"CREATE INDEX IF NOT EXISTS blob_ref_sha ON blob_ref(sha256)",
+		"CREATE TABLE IF NOT EXISTS snapshot (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, seq INTEGER NOT NULL, blob_path TEXT NOT NULL, created_at INTEGER NOT NULL)",
+		"CREATE TABLE IF NOT EXISTS pairing (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, code_hash BLOB NOT NULL UNIQUE, initiator_device TEXT NOT NULL, initiator_public_key TEXT NOT NULL DEFAULT '', claimer_name TEXT NOT NULL DEFAULT '', claimer_platform TEXT NOT NULL DEFAULT '', claimer_public_key TEXT NOT NULL DEFAULT '', claim_token_hash BLOB, status TEXT NOT NULL, key_envelope TEXT NOT NULL DEFAULT '', expires_at INTEGER NOT NULL, confirmed_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0)",
+		"CREATE INDEX IF NOT EXISTS pairing_code ON pairing(code_hash)",
+		"CREATE INDEX IF NOT EXISTS pairing_claim ON pairing(claim_token_hash)",
+	}},
+	{version: 2, statements: []string{
+		"ALTER TABLE device ADD COLUMN public_key TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE device ADD COLUMN key_envelope TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE workspace ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1",
+	}},
+}
+
+func latestSchemaVersion() int {
+	return migrations[len(migrations)-1].version
+}
+
+func (s *Store) schemaVersion(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "PRAGMA user_version")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return int(asInt(rows.Values[0][0])), nil
+}
+
+// migrate upgrades the schema to the latest version and refuses databases
+// written by a newer build.
+func (s *Store) migrate(ctx context.Context) error {
+	current, err := s.schemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	latest := latestSchemaVersion()
+	if current > latest {
+		return fmt.Errorf("relay: database schema version %d is newer than supported version %d", current, latest)
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		stmts := make([]mysqlite.Statement, 0, len(m.statements)+1)
+		for _, stmt := range m.statements {
+			stmts = append(stmts, mysqlite.Statement{SQL: stmt})
+		}
+		stmts = append(stmts, mysqlite.Statement{SQL: fmt.Sprintf("PRAGMA user_version = %d", m.version)})
+		if _, err := s.db.Transaction(ctx, stmts); err != nil {
+			return fmt.Errorf("relay: migrate schema to version %d: %w", m.version, err)
+		}
+	}
+	return nil
+}
+
+// OpenStore opens the relay database, migrates its schema and creates the
+// single workspace when missing.
 func OpenStore(ctx context.Context, path string) (*Store, error) {
 	db, err := mysqlite.Open(ctx, path, mysqlite.OpenOptions{})
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{db: db, path: path}
-	for _, stmt := range schema {
-		if _, err := db.Execute(ctx, stmt); err != nil {
-			_ = db.Close()
-			return nil, err
-		}
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	rows, err := db.Query(ctx, "SELECT id FROM workspace LIMIT 1")
 	if err != nil {
@@ -180,7 +243,7 @@ func (s *Store) RevokeDevice(ctx context.Context, id string) error {
 	}
 	now := time.Now().UnixMicro()
 	stmts := []mysqlite.Statement{
-		{SQL: "UPDATE device SET revoked_at = ? WHERE id = ? AND revoked_at = 0", Args: []any{now, id}},
+		{SQL: "UPDATE device SET revoked_at = ?, key_envelope = '' WHERE id = ? AND revoked_at = 0", Args: []any{now, id}},
 		// A revoked device stops holding attachments for the workspace.
 		{SQL: "DELETE FROM blob_ref WHERE device_id = ?", Args: []any{id}},
 	}
@@ -188,16 +251,109 @@ func (s *Store) RevokeDevice(ctx context.Context, id string) error {
 	return err
 }
 
+// RenameDevice changes a workspace device's display name.
+func (s *Store) RenameDevice(ctx context.Context, id, name string) error {
+	if id == "" {
+		return errors.New("relay: empty device id")
+	}
+	res, err := s.db.Execute(ctx,
+		"UPDATE device SET name = ? WHERE id = ? AND workspace_id = ?",
+		name, id, s.workspace)
+	if err != nil {
+		return err
+	}
+	if res.Changes == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeviceKey returns the workspace key version and the sealed keyring
+// envelope addressed to this device.
+func (s *Store) DeviceKey(ctx context.Context, deviceID string) (int, string, error) {
+	rows, err := s.db.Query(ctx,
+		"SELECT w.key_version, d.key_envelope FROM workspace w JOIN device d ON d.workspace_id = w.id WHERE w.id = ? AND d.id = ?",
+		s.workspace, deviceID)
+	if err != nil {
+		return 0, "", err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) < 2 {
+		return 0, "", ErrNotFound
+	}
+	return int(asInt(rows.Values[0][0])), asString(rows.Values[0][1]), nil
+}
+
+// RotateWorkspaceKey advances the workspace key version and stores a fresh
+// envelope for every active device that has a public key.
+func (s *Store) RotateWorkspaceKey(ctx context.Context, version int, envelopes map[string]string) error {
+	if version <= 0 {
+		return fmt.Errorf("%w: invalid key version", ErrInvalidKeyUpdate)
+	}
+	rows, err := s.db.Query(ctx, "SELECT key_version FROM workspace WHERE id = ?", s.workspace)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return ErrNotFound
+	}
+	current := int(asInt(rows.Values[0][0]))
+	if version != current+1 {
+		return ErrKeyVersion
+	}
+	devices, err := s.db.Query(ctx,
+		"SELECT id, public_key FROM device WHERE workspace_id = ? AND revoked_at = 0", s.workspace)
+	if err != nil {
+		return err
+	}
+	active := make(map[string]string, len(devices.Values))
+	for _, r := range devices.Values {
+		if len(r) < 2 {
+			continue
+		}
+		active[asString(r[0])] = asString(r[1])
+	}
+	for id, envelope := range envelopes {
+		if _, ok := active[id]; !ok {
+			return fmt.Errorf("%w: unknown device %s", ErrInvalidKeyUpdate, id)
+		}
+		if strings.TrimSpace(envelope) == "" {
+			return fmt.Errorf("%w: empty envelope for device %s", ErrInvalidKeyUpdate, id)
+		}
+		if len(envelope) > maxKeyEnvelopeSize {
+			return fmt.Errorf("%w: envelope too large for device %s", ErrInvalidKeyUpdate, id)
+		}
+	}
+	for id, pub := range active {
+		if pub == "" {
+			continue
+		}
+		if _, ok := envelopes[id]; !ok {
+			return fmt.Errorf("%w: missing envelope for device %s", ErrInvalidKeyUpdate, id)
+		}
+	}
+	stmts := []mysqlite.Statement{
+		{SQL: "UPDATE workspace SET key_version = ? WHERE id = ?", Args: []any{version, s.workspace}},
+	}
+	for id, envelope := range envelopes {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE device SET key_envelope = ? WHERE id = ? AND workspace_id = ? AND revoked_at = 0",
+			Args: []any{envelope, id, s.workspace},
+		})
+	}
+	_, err = s.db.Transaction(ctx, stmts)
+	return err
+}
+
 // PushOps validates and stores operations from one device. It returns the
 // assigned sequence for each accepted operation, or the existing one when a
 // retry repeats an operation id.
-func (s *Store) PushOps(ctx context.Context, device Device, ops []syncer.Op) (syncer.PushResult, error) {
-	result := syncer.PushResult{Accepted: []syncer.OpSeq{}, Rejected: []syncer.Rejection{}}
+func (s *Store) PushOps(ctx context.Context, device Device, ops []protocol.Op) (protocol.PushResult, error) {
+	result := protocol.PushResult{Accepted: []protocol.OpSeq{}, Rejected: []protocol.Rejection{}}
 	stmts := make([]mysqlite.Statement, 0, len(ops))
-	valid := make([]syncer.Op, 0, len(ops))
+	valid := make([]protocol.Op, 0, len(ops))
 	for _, op := range ops {
 		if err := validateOp(op); err != nil {
-			result.Rejected = append(result.Rejected, syncer.Rejection{ID: op.ID, Reason: "invalid_op"})
+			result.Rejected = append(result.Rejected, protocol.Rejection{ID: op.ID, Reason: "invalid_op"})
 			continue
 		}
 		op.DeviceID = device.ID
@@ -219,7 +375,7 @@ func (s *Store) PushOps(ctx context.Context, device Device, ops []syncer.Op) (sy
 			if len(rows.Values) != 1 || len(rows.Values[0]) != 1 {
 				return result, fmt.Errorf("relay: stored op %s is missing", op.ID)
 			}
-			result.Accepted = append(result.Accepted, syncer.OpSeq{ID: op.ID, Seq: asInt(rows.Values[0][0])})
+			result.Accepted = append(result.Accepted, protocol.OpSeq{ID: op.ID, Seq: asInt(rows.Values[0][0])})
 		}
 	}
 	return result, nil
@@ -227,21 +383,21 @@ func (s *Store) PushOps(ctx context.Context, device Device, ops []syncer.Op) (sy
 
 // PullOps returns operations after since, oldest first, with one extra row
 // read to report whether more remain.
-func (s *Store) PullOps(ctx context.Context, since int64, limit int) (syncer.PullResult, error) {
+func (s *Store) PullOps(ctx context.Context, since int64, limit int) (protocol.PullResult, error) {
 	rows, err := s.db.Query(ctx, "SELECT seq, op_id, device_id, entity, entity_id, field, value, hlc, created_at FROM op WHERE workspace_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?", s.workspace, since, limit+1)
 	if err != nil {
-		return syncer.PullResult{}, err
+		return protocol.PullResult{}, err
 	}
-	out := syncer.PullResult{Ops: make([]syncer.Op, 0, len(rows.Values)), Next: since}
+	out := protocol.PullResult{Ops: make([]protocol.Op, 0, len(rows.Values)), Next: since}
 	hasMore := len(rows.Values) > limit
 	if hasMore {
 		rows.Values = rows.Values[:limit]
 	}
 	for _, r := range rows.Values {
 		if len(r) < 9 {
-			return syncer.PullResult{}, errors.New("relay: malformed op row")
+			return protocol.PullResult{}, errors.New("relay: malformed op row")
 		}
-		out.Ops = append(out.Ops, syncer.Op{
+		out.Ops = append(out.Ops, protocol.Op{
 			ID: asString(r[1]), DeviceID: asString(r[2]), Entity: asString(r[3]),
 			EntityID: asString(r[4]), Field: asString(r[5]), Value: asString(r[6]),
 			HLC: asString(r[7]), CreatedAt: asInt(r[8]), ServerSeq: asInt(r[0]),
@@ -394,7 +550,7 @@ func (s *Store) PruneBlobs(ctx context.Context, olderThan int64) ([]string, erro
 	return shas, nil
 }
 
-func validateOp(op syncer.Op) error {
+func validateOp(op protocol.Op) error {
 	if op.ID == "" || len(op.ID) > 128 {
 		return errors.New("invalid op id")
 	}

@@ -142,18 +142,24 @@ func (u *uiApp) startSync() {
 	if url == "" || u.syncToken == "" {
 		return
 	}
-	client, err := syncer.NewClient(url, u.syncToken)
+	client, err := u.newSyncClient(url, u.syncToken)
 	if err != nil {
 		u.syncError = err.Error()
 		return
 	}
 	u.syncBusy = true
 	u.syncError = ""
+	u.syncNotice = ""
 	if u.win != nil {
 		u.win.Invalidate()
 	}
 	u.pairingGo(func() {
-		result, err := u.app.SyncExchange(context.Background(), client)
+		ctx := context.Background()
+		if err := u.refreshWorkspaceKey(ctx, client); err != nil {
+			u.updateUI(func() { u.finishSync(app.SyncResult{}, err) })
+			return
+		}
+		result, err := u.app.SyncExchange(ctx, client)
 		u.updateUI(func() { u.finishSync(result, err) })
 	})
 }
@@ -169,6 +175,8 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 		u.syncRetry = nil
 		u.syncLast = time.Now()
 		_ = u.app.SetSyncedAt(context.Background(), u.syncLast)
+		u.syncNotice = ""
+		u.refreshPending()
 		if result.Pulled > 0 || result.Adopted {
 			ctx := context.Background()
 			if err := u.app.Reload(ctx); err != nil {
@@ -238,6 +246,56 @@ func (u *uiApp) scheduleRetry() {
 	})
 }
 
+// rebuildSnapshot uploads the current rows as a snapshot regardless of the
+// automatic interval.
+func (u *uiApp) rebuildSnapshot() {
+	if u.syncBusy || !u.syncConfigured() {
+		return
+	}
+	client, err := u.newSyncClient(strings.TrimSpace(u.app.Settings.SyncURL), u.syncToken)
+	if err != nil {
+		u.syncError = err.Error()
+		return
+	}
+	u.syncBusy = true
+	u.syncError = ""
+	u.syncNotice = ""
+	if u.win != nil {
+		u.win.Invalidate()
+	}
+	u.pairingGo(func() {
+		ctx := context.Background()
+		if err := u.refreshWorkspaceKey(ctx, client); err != nil {
+			u.updateUI(func() {
+				u.syncBusy = false
+				u.syncError = err.Error()
+				if u.win != nil {
+					u.win.Invalidate()
+				}
+				if u.settingsWin != nil {
+					u.settingsWin.Invalidate()
+				}
+			})
+			return
+		}
+		err := u.app.RebuildSnapshot(ctx, client)
+		u.updateUI(func() {
+			u.syncBusy = false
+			if err != nil {
+				u.syncError = err.Error()
+			} else {
+				u.syncNotice = u.t("settings.sync_snapshot_done")
+			}
+			if u.win != nil {
+				u.win.Invalidate()
+			}
+			if u.settingsWin != nil {
+				u.settingsWin.Invalidate()
+			}
+		})
+	})
+}
+
 // syncNow is a manual attempt: it forgets earlier failures and tries at once.
 func (u *uiApp) syncNow() {
 	if u.syncRetry != nil {
@@ -261,26 +319,38 @@ const (
 // syncStatus summarizes the sync state once, so the sidebar and the settings
 // page never disagree about it.
 type syncStatus struct {
-	label  string
-	detail string
-	tone   syncTone
+	label   string
+	detail  string
+	tone    syncTone
+	pending int
 }
 
 func (u *uiApp) syncStatus() syncStatus {
 	url := strings.TrimSpace(u.app.Settings.SyncURL)
+	pending := 0
+	if u.syncConfigured() {
+		pending = u.pendingOps
+	}
 	switch {
 	case u.syncBusy:
-		return syncStatus{label: u.t("settings.sync_busy"), detail: url, tone: syncOK}
+		return syncStatus{label: u.t("settings.sync_busy"), detail: url, tone: syncOK, pending: pending}
 	case u.syncAuth:
 		return syncStatus{label: u.t("app.sync_revoked"), detail: u.t("settings.sync_revoked_hint"), tone: syncBad}
 	case u.syncConfigured() && u.syncError != "":
-		return syncStatus{label: u.t("app.sync_failed"), detail: u.syncError, tone: syncBad}
+		return syncStatus{label: u.t("app.sync_failed"), detail: u.syncError, tone: syncBad, pending: pending}
 	case !u.syncConfigured():
 		return syncStatus{label: u.t("app.local_only"), detail: u.t("settings.sync_off_hint"), tone: syncIdle}
 	case u.syncLast.IsZero():
-		return syncStatus{label: u.t("app.sync_connected"), detail: url, tone: syncOK}
+		return syncStatus{label: u.t("app.sync_connected"), detail: url, tone: syncOK, pending: pending}
 	default:
-		return syncStatus{label: u.tf("app.synced", u.syncAge(u.syncLast)), detail: url, tone: syncOK}
+		return syncStatus{label: u.tf("app.synced", u.syncAge(u.syncLast)), detail: url, tone: syncOK, pending: pending}
+	}
+}
+
+func (u *uiApp) refreshPending() {
+	n, err := u.app.PendingCount(context.Background())
+	if err == nil {
+		u.pendingOps = n
 	}
 }
 
@@ -334,6 +404,9 @@ func (u *uiApp) saveSyncConfig() {
 		if err := u.app.RebaseSync(context.Background()); err != nil {
 			u.syncError = err.Error()
 			return
+		}
+		if u.secrets != nil {
+			_ = u.secrets.Set(syncKeyKey, "")
 		}
 		u.syncLast = time.Time{}
 		_ = u.app.SetSyncedAt(context.Background(), time.Time{})
@@ -430,6 +503,7 @@ func (u *uiApp) detachSyncAfterDataChange() {
 	}
 	if u.secrets != nil {
 		_ = u.secrets.Set(syncTokenKey, "")
+		_ = u.secrets.Set(syncKeyKey, "")
 	}
 	u.syncToken = ""
 	u.syncTokenDraft = ""
@@ -490,6 +564,12 @@ func (u *uiApp) syncHero(c *ui.Context) {
 		if status.detail != "" {
 			ui.Text(c, status.detail).FontSize(10.5).TextColor(c.Theme().TextMuted)
 		}
+		if status.pending > 0 {
+			ui.Text(c, u.tf("app.pending_push", status.pending)).FontSize(10.5).TextColor(c.Theme().TextMuted)
+		}
+		if u.syncNotice != "" {
+			ui.Text(c, u.syncNotice).FontSize(10.5).TextColor(c.Theme().Accent)
+		}
 	})
 }
 
@@ -506,6 +586,9 @@ func (u *uiApp) syncHeroActions(c *ui.Context) {
 	case u.syncConfigured():
 		if ui.Button(c, u.t("settings.sync_now")).Disabled(u.syncBusy).Clicked() {
 			u.syncNow()
+		}
+		if ui.Button(c, u.t("settings.sync_snapshot")).Disabled(u.syncBusy).Clicked() {
+			u.rebuildSnapshot()
 		}
 		if !u.syncManual && ui.Button(c, u.t("settings.sync_manual")).Clicked() {
 			u.syncManual = true
@@ -576,6 +659,9 @@ func (u *uiApp) syncFooter(c *ui.Context) {
 			ui.Column(c).Width(6).Height(6).Radius(3).Background(tone)
 		}
 		ui.Text(c, status.label).FontSize(10).TextColor(tone)
+		if status.pending > 0 {
+			ui.Text(c, u.tf("app.pending_push", status.pending)).FontSize(10).TextColor(c.Theme().TextMuted)
+		}
 	})
 	row.OnClick(func() {
 		u.settingsSection = "sync"

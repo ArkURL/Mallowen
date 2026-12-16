@@ -12,7 +12,9 @@ This document is the concrete wire contract for the self-hosted Mallowen relay. 
 - The server is a relay and snapshot store, not an authority on todo semantics.
 - The server assigns sequence numbers and stores operations and blobs; clients merge with HLC and field clocks.
 - No accounts, passwords, email sign-in, shared workspaces or roles in v1.
-- Plaintext on the user's server in v1. E2EE is reserved for a later version.
+- End-to-end encryption is available: paired clients encrypt op values, blobs
+  and snapshots with a workspace keyring distributed during pairing. A manual
+  token connection without a keyring speaks plaintext.
 - TLS is required in production.
 
 ## 2. Conventions
@@ -36,6 +38,7 @@ Common headers:
     Content-Type: application/json
     Accept: application/json
     X-Mallowen-Seq: <snapshot sequence>
+    X-Mallowen-Encrypted: 1
     X-Mallowen-Server-Version: 1
     Retry-After: <seconds>
 
@@ -63,6 +66,7 @@ Codes and HTTP statuses:
     pairing_conflict      409  code already claimed or pairing already completed
     sas_mismatch          409  initiator rejected the pairing
     snapshot_required     410  cursor is older than retained operations
+    key_version_conflict  409  key rotation did not carry the next version
     payload_too_large     413  request or blob exceeds the configured limit
     rate_limited          429  retry after Retry-After seconds
     internal              500  unexpected server error
@@ -96,6 +100,9 @@ Rules:
     - status: "1"
     - tags: "\"work,urgent\""
     - created: "{\"ID\":\"...\",\"Title\":\"...\"}"
+- With E2EE, value is a JSON object {"e2ee":"<base64url ciphertext>"}
+  whose XChaCha20-Poly1305 ciphertext decrypts to the JSON field value. The
+  server still only checks that value is valid JSON.
 - hlc must be a syntactically valid HLC. The server does not compare HLCs; clients do.
 - created_at is the client's operation time.
 - server_seq is ignored on push. It is filled by the server in pull responses.
@@ -160,8 +167,8 @@ Response 200:
 
 A snapshot is a checkpoint a client produces so a new device can skip the
 operation log. The relay stores it as opaque bytes: it never opens or
-interprets the file, so it carries no todo semantics and stays compatible
-with E2EE later.
+interprets the file, so it carries no todo semantics. With E2EE the client
+encrypts the gzip body before upload and decrypts it after download.
 
 PUT /v1/snapshot
 
@@ -170,8 +177,8 @@ PUT /v1/snapshot
     X-Mallowen-Seq: <sequence covered>
 
 - Body: gzip-compressed JSON holding the projects, todos, comments,
-  reminders and attachment metadata. Attachment bytes are excluded; they
-  travel through the blob endpoints.
+  reminders and attachment metadata, or its E2EE ciphertext (MLE1 prefix).
+  Attachment bytes are excluded; they travel through the blob endpoints.
 - X-Mallowen-Seq must be positive and must not exceed the newest stored
   operation sequence, or the relay returns 409 snapshot_ahead.
 - An upload older than the stored snapshot returns 409 snapshot_stale, so a
@@ -205,6 +212,11 @@ PUT /v1/blobs/{sha256}
 - Body: raw bytes, Content-Type application/octet-stream.
 - sha256 is lowercase hex, 64 characters.
 - Server verifies SHA-256. A mismatch returns 400 blob_hash_mismatch.
+- With E2EE the path is HMAC-SHA256(key, "mallowen-blob-v1:"+plaintextSHA),
+  which is also 64 lowercase hex characters, the body is ciphertext, and the
+  request carries X-Mallowen-Encrypted: 1 to skip the plaintext hash check.
+  Clients that rotate keys keep old blob names in their keyring and try each
+  on download; retain reports the names under the current key.
 - Idempotent: uploading the same bytes again returns 204.
 - First successful upload returns 201.
 - Maximum blob size is configured by the server; default 25 MiB. Larger bodies return 413.
@@ -256,6 +268,11 @@ Response 200:
 
 - code has 8 characters from Crockford base32, excluding 0, O, 1 and I.
 - The code is stored as a hash and expires after 5 minutes.
+- Creating a new pairing cancels the initiating device's earlier active
+  pending/claimed/confirmed sessions, so at most one code is live per device.
+- public_key, when non-empty, must be a base64url-encoded 32-byte X25519
+  public key; malformed keys return 400 invalid_request. Empty is kept only
+  for legacy plaintext pairings.
 - The initiator shows the code and an optional QR code. The QR payload is client-defined and must not be trusted without the SAS check.
 
 ### 6.2 POST /v1/pairings/{code}/claim
@@ -279,8 +296,12 @@ Response 200:
       "claim_token": "base64url..."
     }
 
-- A code can be claimed once.
+- A code can be claimed once. Malformed codes return 404 not_found.
 - claim_token is a random 32-byte pairing secret. The server stores only its hash.
+- device_name is limited to 80 characters and platform to 40; longer values
+  return 400 invalid_request.
+- public_key, when non-empty, must be a base64url-encoded 32-byte X25519
+  public key; malformed keys return 400 invalid_request.
 - The claimer computes the 6-digit SAS client-side from the code and both public keys:
       SAS = first 6 decimal digits of HKDF-SHA256(code || sorted(initiator_pub, claimer_pub))
   The server never sees the SAS.
@@ -298,6 +319,7 @@ Response 200:
       "claimer_name": "iPhone",
       "claimer_platform": "iOS",
       "claimer_public_key": "base64url...",
+      "key_envelope": "sealed keyring for the claimer",
       "expires_at": 1765000300000000
     }
 
@@ -309,11 +331,16 @@ Request:
 
     {
       "sas_ok": true,
-      "key_envelope": ""
+      "key_envelope": "{...}"
     }
 
 - sas_ok must be true. false changes the pairing to cancelled and returns sas_mismatch.
-- key_envelope is an empty string in v1. It reserves the field for E2EE.
+- key_envelope wraps the workspace keyring JSON to the claimer's X25519
+  public key (ephemeral X25519 ECDH, HKDF-SHA256 with info
+  "mallowen-envelope-v1", XChaCha20-Poly1305). It is required when the
+  joining device supplied a public_key (400 invalid_request otherwise), may
+  be empty only for a legacy plaintext pairing without a public key, and is
+  capped at 16 KiB (400 invalid_request when larger).
 - Response 204.
 
 ### 6.5 POST /v1/pairings/{pairing_id}/complete
@@ -327,7 +354,8 @@ Response 200:
     {
       "device_id": "device-...",
       "token": "base64url...",
-      "workspace_id": "workspace-..."
+      "workspace_id": "workspace-...",
+      "key_envelope": "{...}"
     }
 
 - The pairing must be confirmed and unexpired.
@@ -345,25 +373,74 @@ Authenticated. Returns:
           "id": "device-...",
           "name": "MacBook Pro",
           "platform": "macOS",
+          "public_key": "base64url...",
           "created_at": 1765000000000000,
           "last_seen_at": 1765000000000000,
-          "revoked_at": 0
+          "revoked_at": 0,
+          "current": true
         }
       ]
     }
+
+`current` is true only for the device that made the request.
 
 ### 6.7 DELETE /v1/devices/{device_id}
 
 Authenticated. Revokes a device and invalidates its bearer token. Response 204.
 Revoking the current device signs it out but keeps its local data.
 
+### 6.8 PATCH /v1/devices/{device_id}
+
+Authenticated. Renames a workspace device:
+
+    {"name": "MacBook Pro"}
+
+Response 204. The trimmed name must be non-empty and at most 80 characters.
+Unknown device returns 404 not_found; malformed names return 400 invalid_request.
+
+### 6.9 GET /v1/key
+
+Authenticated. Returns the workspace key version and the sealed keyring
+envelope addressed to the calling device:
+
+    {
+      "version": 1,
+      "key_envelope": "{...}"
+    }
+
+A device whose keyring version is older than version opens key_envelope with
+its X25519 private key and adopts the keyring on its next sync. It accepts the
+new keyring only when the envelope's keyring version matches version, the
+keyring still contains the device's current key, and its current key changed;
+this prevents a relay or another token holder from installing a keyring of
+their own. The envelope is empty for a plaintext workspace or a device that
+has not received one.
+
+### 6.10 PUT /v1/key
+
+Authenticated. Publishes a rotated keyring envelope for every active device:
+
+    {
+      "version": 2,
+      "envelopes": [
+        { "device_id": "device-...", "key_envelope": "{...}" }
+      ]
+    }
+
+- version must be the current version plus one; otherwise 409
+  key_version_conflict.
+- Every active device with a non-empty public_key must have an envelope, and
+  envelopes may only name active devices; otherwise 400 invalid_request.
+- Revoked devices are not required and their envelope is cleared.
+- Response 204.
+
 ## 7. Server state
 
 The server needs at least:
 
-    workspace(id, created_at)
-    device(id, workspace_id, name, platform, public_key, token_hash,
-           created_at, last_seen_at, revoked_at)
+    workspace(id, created_at, key_version)
+    device(id, workspace_id, name, platform, public_key, key_envelope,
+           token_hash, created_at, last_seen_at, revoked_at)
     pairing(id, workspace_id, code_hash, initiator_device,
             claimer_public_key, claimer_name, claimer_platform,
             claim_token_hash, status, key_envelope,
@@ -429,6 +506,7 @@ This contract matches the client package:
 - GET /v1/snapshot: Snapshot and X-Mallowen-Seq
 - PUT/GET /v1/blobs/{sha256}: raw bytes
 - Authorization: Bearer for sync and device endpoints
+- GET/PUT /v1/key: WorkspaceKey and WorkspaceKeyUpdate
 - APIError parses the error and message fields
 
 The server should be implemented against this document, not against the client's internal database schema.
@@ -437,7 +515,6 @@ The server should be implemented against this document, not against the client's
 
 - Hosted relay service and multi-user accounts.
 - Shared workspaces, roles and invitations.
-- E2EE op and blob encryption; v1 only reserves key_envelope and device public keys.
 - WebDAV as a file transport or backup target.
 - Server-side search and server-side conflict resolution.
 - Platform push notifications; each device schedules its own reminders.

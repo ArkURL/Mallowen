@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,6 +187,42 @@ func TestDeviceListLoads(t *testing.T) {
 	if u.devices[0].Name != "test" || u.devices[0].Platform != "macOS" {
 		t.Fatalf("device = %+v", u.devices[0])
 	}
+	if !u.devices[0].Current {
+		t.Fatalf("device should be marked as current: %+v", u.devices[0])
+	}
+
+	u.startRenameDevice(u.devices[0])
+	if u.deviceEditing != u.devices[0].ID {
+		t.Fatalf("deviceEditing = %q", u.deviceEditing)
+	}
+	u.deviceDraft = "Renamed Mac"
+	u.saveDeviceName(u.devices[0])
+	if u.devicesError != "" {
+		t.Fatalf("rename error = %s", u.devicesError)
+	}
+	if len(u.devices) != 1 || u.devices[0].Name != "Renamed Mac" {
+		t.Fatalf("renamed devices = %+v", u.devices)
+	}
+	if u.deviceEditing != "" {
+		t.Fatalf("deviceEditing still %q", u.deviceEditing)
+	}
+}
+
+func TestPairingQR(t *testing.T) {
+	uri := pairingURI("https://sync.example.com", "ABCD2345", "Mac")
+	if !strings.HasPrefix(uri, "mallowen://pair?") ||
+		!strings.Contains(uri, "code=ABCD2345") ||
+		!strings.Contains(uri, "url=https%3A%2F%2Fsync.example.com") {
+		t.Fatalf("pairing URI = %q", uri)
+	}
+	bm := pairingQR(uri)
+	if bm == nil {
+		t.Fatal("pairingQR returned nil")
+	}
+	w, h := ui.ImageSize(bm)
+	if w != h || w < 100 {
+		t.Fatalf("QR bitmap size = %vx%v", w, h)
+	}
 }
 
 func TestPairingSettingsView(t *testing.T) {
@@ -265,5 +302,18 @@ func TestSyncSettingsView(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText(u.t("settings.sync_revoked_hint")) {
 		t.Fatalf("revoked hint missing: %q", tt.Texts())
+	}
+}
+
+func TestSyncFooterShowsPendingCount(t *testing.T) {
+	u := previewUI(t)
+	u.app.Settings.SyncURL = "https://sync.example.com"
+	u.syncToken = "token"
+	u.pendingOps = 3
+	tt := ui.NewTester(u.syncFooter, 260, 40)
+	styleTester(tt)
+	tt.Frame()
+	if !tt.HasText(u.tf("app.pending_push", 3)) {
+		t.Fatalf("footer missing pending count: %q", tt.Texts())
 	}
 }

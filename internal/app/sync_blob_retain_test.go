@@ -19,12 +19,16 @@ type countingTransport struct {
 	mu      sync.Mutex
 	puts    int
 	retains int
+	heads   int
 }
 
 func (t *countingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	t.mu.Lock()
 	if req.Method == http.MethodPut && strings.HasPrefix(req.URL.Path, "/v1/blobs/") {
 		t.puts++
+	}
+	if req.Method == http.MethodHead && strings.HasPrefix(req.URL.Path, "/v1/blobs/") {
+		t.heads++
 	}
 	if req.Method == http.MethodPost && req.URL.Path == "/v1/blobs/retain" {
 		t.retains++
@@ -81,5 +85,8 @@ func TestSyncSkipsStoredBlobUploads(t *testing.T) {
 	}
 	if counter.puts != 1 {
 		t.Fatalf("second sync re-uploaded blobs: %d", counter.puts)
+	}
+	if counter.heads != 1 {
+		t.Fatalf("blob HEAD requests = %d, want 1 (cached after first check)", counter.heads)
 	}
 }

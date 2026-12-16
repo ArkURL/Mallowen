@@ -5,11 +5,23 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/arkurl/Mallowen/internal/e2ee"
 	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
+
+func testPublicKey(t *testing.T) string {
+	t.Helper()
+	_, pub, err := e2ee.GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pub
+}
 
 func TestPairingFlowAndDeviceRevoke(t *testing.T) {
 	ctx := context.Background()
@@ -47,33 +59,35 @@ func TestPairingFlowAndDeviceRevoke(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	var created syncer.PairingCreated
-	if status := do(http.MethodPost, "/v1/pairings", "Bearer test-token", syncer.PairingRequest{DeviceName: "Mac", Platform: "macOS", PublicKey: "initiator-key"}, &created); status != http.StatusOK {
+	hostPub := testPublicKey(t)
+	claimerPub := testPublicKey(t)
+	var created protocol.PairingCreated
+	if status := do(http.MethodPost, "/v1/pairings", "Bearer test-token", protocol.PairingRequest{DeviceName: "Mac", Platform: "macOS", PublicKey: hostPub}, &created); status != http.StatusOK {
 		t.Fatalf("create status = %d", status)
 	}
 	if len(created.Code) != 8 || created.PairingID == "" || created.ExpiresAt == 0 {
 		t.Fatalf("created = %+v", created)
 	}
-	var joined syncer.PairingJoined
-	if status := do(http.MethodPost, "/v1/pairings/"+created.Code+"/claim", "", syncer.PairingClaim{DeviceName: "iPhone", Platform: "iOS", PublicKey: "claimer-key"}, &joined); status != http.StatusOK {
+	var joined protocol.PairingJoined
+	if status := do(http.MethodPost, "/v1/pairings/"+created.Code+"/claim", "", protocol.PairingClaim{DeviceName: "iPhone", Platform: "iOS", PublicKey: claimerPub}, &joined); status != http.StatusOK {
 		t.Fatalf("claim status = %d", status)
 	}
-	if joined.ClaimToken == "" || joined.PairingID != created.PairingID || joined.InitiatorPublicKey != "initiator-key" {
+	if joined.ClaimToken == "" || joined.PairingID != created.PairingID || joined.InitiatorPublicKey != hostPub {
 		t.Fatalf("joined = %+v", joined)
 	}
 
-	var status syncer.PairingStatus
+	var status protocol.PairingStatus
 	if code := do(http.MethodGet, "/v1/pairings/"+created.PairingID, "Bearer test-token", nil, &status); code != http.StatusOK {
 		t.Fatalf("status code = %d", code)
 	}
-	if status.Status != "claimed" || status.ClaimerName != "iPhone" || status.ClaimerPublicKey != "claimer-key" {
+	if status.Status != "claimed" || status.ClaimerName != "iPhone" || status.ClaimerPublicKey != claimerPub {
 		t.Fatalf("status = %+v", status)
 	}
 
-	if code := do(http.MethodPost, "/v1/pairings/"+created.PairingID+"/confirm", "Bearer test-token", syncer.PairingConfirm{SASOK: true}, nil); code != http.StatusNoContent {
+	if code := do(http.MethodPost, "/v1/pairings/"+created.PairingID+"/confirm", "Bearer test-token", protocol.PairingConfirm{SASOK: true, KeyEnvelope: "sealed"}, nil); code != http.StatusNoContent {
 		t.Fatalf("confirm code = %d", code)
 	}
-	var completed syncer.PairingCompleted
+	var completed protocol.PairingCompleted
 	if code := do(http.MethodPost, "/v1/pairings/"+created.PairingID+"/complete", "Pairing "+joined.ClaimToken, nil, &completed); code != http.StatusOK {
 		t.Fatalf("complete code = %d", code)
 	}
@@ -81,7 +95,7 @@ func TestPairingFlowAndDeviceRevoke(t *testing.T) {
 		t.Fatalf("completed = %+v", completed)
 	}
 
-	var list syncer.DeviceList
+	var list protocol.DeviceList
 	if code := do(http.MethodGet, "/v1/devices", "Bearer "+completed.Token, nil, &list); code != http.StatusOK {
 		t.Fatalf("devices code = %d", code)
 	}
@@ -105,7 +119,9 @@ func TestPairingClientFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := host.CreatePairing(ctx, syncer.PairingRequest{DeviceName: "Mac", Platform: "macOS", PublicKey: "host-key"})
+	hostPub := testPublicKey(t)
+	joinPub := testPublicKey(t)
+	created, err := host.CreatePairing(ctx, protocol.PairingRequest{DeviceName: "Mac", Platform: "macOS", PublicKey: hostPub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +129,7 @@ func TestPairingClientFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined, err := joiner.ClaimPairing(ctx, created.Code, syncer.PairingClaim{DeviceName: "Phone", Platform: "iOS", PublicKey: "join-key"})
+	joined, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{DeviceName: "Phone", Platform: "iOS", PublicKey: joinPub})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,10 +137,10 @@ func TestPairingClientFlow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.Status != "claimed" || status.ClaimerPublicKey != "join-key" {
+	if status.Status != "claimed" || status.ClaimerPublicKey != joinPub {
 		t.Fatalf("status = %+v", status)
 	}
-	if err := host.ConfirmPairing(ctx, created.PairingID, syncer.PairingConfirm{SASOK: true}); err != nil {
+	if err := host.ConfirmPairing(ctx, created.PairingID, protocol.PairingConfirm{SASOK: true, KeyEnvelope: "sealed"}); err != nil {
 		t.Fatal(err)
 	}
 	done, err := joiner.CompletePairing(ctx, joined.PairingID, joined.ClaimToken)
@@ -173,19 +189,19 @@ func TestPairingRejectsReuseAndExpiry(t *testing.T) {
 		return resp.StatusCode
 	}
 
-	var created syncer.PairingCreated
-	if code := post("/v1/pairings", "Bearer test-token", syncer.PairingRequest{}, &created); code != http.StatusOK {
+	var created protocol.PairingCreated
+	if code := post("/v1/pairings", "Bearer test-token", protocol.PairingRequest{}, &created); code != http.StatusOK {
 		t.Fatalf("create code = %d", code)
 	}
-	claim := syncer.PairingClaim{DeviceName: "iPhone", Platform: "iOS"}
-	var joined syncer.PairingJoined
+	claim := protocol.PairingClaim{DeviceName: "iPhone", Platform: "iOS"}
+	var joined protocol.PairingJoined
 	if code := post("/v1/pairings/"+created.Code+"/claim", "", claim, &joined); code != http.StatusOK {
 		t.Fatalf("claim code = %d", code)
 	}
 	if code := post("/v1/pairings/"+created.Code+"/claim", "", claim, nil); code != http.StatusConflict {
 		t.Fatalf("second claim code = %d", code)
 	}
-	if code := post("/v1/pairings/"+created.PairingID+"/confirm", "Bearer test-token", syncer.PairingConfirm{SASOK: false}, nil); code != http.StatusConflict {
+	if code := post("/v1/pairings/"+created.PairingID+"/confirm", "Bearer test-token", protocol.PairingConfirm{SASOK: false}, nil); code != http.StatusConflict {
 		t.Fatalf("SAS rejection code = %d", code)
 	}
 	if code := post("/v1/pairings/"+created.PairingID+"/complete", "Pairing "+joined.ClaimToken, nil, nil); code != http.StatusConflict {
@@ -195,8 +211,8 @@ func TestPairingRejectsReuseAndExpiry(t *testing.T) {
 		t.Fatalf("unknown code = %d", code)
 	}
 
-	var expiring syncer.PairingCreated
-	if code := post("/v1/pairings", "Bearer test-token", syncer.PairingRequest{}, &expiring); code != http.StatusOK {
+	var expiring protocol.PairingCreated
+	if code := post("/v1/pairings", "Bearer test-token", protocol.PairingRequest{}, &expiring); code != http.StatusOK {
 		t.Fatalf("create expiring code = %d", code)
 	}
 	if _, err := store.db.Execute(ctx, "UPDATE pairing SET expires_at = ? WHERE id = ?", time.Now().Add(-time.Minute).UnixMicro(), expiring.PairingID); err != nil {
@@ -204,5 +220,165 @@ func TestPairingRejectsReuseAndExpiry(t *testing.T) {
 	}
 	if code := post("/v1/pairings/"+expiring.Code+"/claim", "", claim, nil); code != http.StatusGone {
 		t.Fatalf("expired claim code = %d", code)
+	}
+}
+
+func TestPairingRejectsInvalidPublicKeyAndMissingEnvelope(t *testing.T) {
+	ctx := context.Background()
+	_, _, ts, _ := newTestRelay(t, 0)
+	host := testClient(t, ts.URL, "test-token")
+
+	if _, err := host.CreatePairing(ctx, protocol.PairingRequest{
+		DeviceName: "Mac", Platform: "macOS", PublicKey: "not-a-key",
+	}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("invalid host key error = %v", err)
+	}
+	created, err := host.CreatePairing(ctx, protocol.PairingRequest{
+		DeviceName: "Mac", Platform: "macOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := testClient(t, ts.URL, "")
+	if _, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{
+		DeviceName: "Phone", Platform: "iOS", PublicKey: "not-a-key",
+	}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("invalid claimer key error = %v", err)
+	}
+	joined, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{
+		DeviceName: "Phone", Platform: "iOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.ConfirmPairing(ctx, created.PairingID, protocol.PairingConfirm{SASOK: true}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("missing envelope error = %v", err)
+	}
+	if err := host.ConfirmPairing(ctx, created.PairingID, protocol.PairingConfirm{SASOK: true, KeyEnvelope: "sealed"}); err != nil {
+		t.Fatalf("valid confirm failed: %v", err)
+	}
+	if _, err := joiner.CompletePairing(ctx, joined.PairingID, joined.ClaimToken); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPairingSupersedesPreviousSession(t *testing.T) {
+	ctx := context.Background()
+	_, _, ts, _ := newTestRelay(t, 0)
+	host := testClient(t, ts.URL, "test-token")
+	first, err := host.CreatePairing(ctx, protocol.PairingRequest{
+		DeviceName: "Mac", Platform: "macOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := host.CreatePairing(ctx, protocol.PairingRequest{
+		DeviceName: "Mac", Platform: "macOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := testClient(t, ts.URL, "")
+	claim := protocol.PairingClaim{DeviceName: "Phone", Platform: "iOS", PublicKey: testPublicKey(t)}
+	if _, err := joiner.ClaimPairing(ctx, first.Code, claim); !apiStatus(err, http.StatusConflict) {
+		t.Fatalf("old code claim error = %v", err)
+	}
+	status, err := host.PairingStatus(ctx, first.PairingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Status != "cancelled" {
+		t.Fatalf("old pairing status = %q", status.Status)
+	}
+	if _, err := joiner.ClaimPairing(ctx, second.Code, claim); err != nil {
+		t.Fatalf("new code claim failed: %v", err)
+	}
+}
+
+func TestPairingRejectsOversizedMetadataAndEnvelope(t *testing.T) {
+	ctx := context.Background()
+	_, _, ts, _ := newTestRelay(t, 0)
+	host := testClient(t, ts.URL, "test-token")
+	created, err := host.CreatePairing(ctx, protocol.PairingRequest{
+		DeviceName: "Mac", Platform: "macOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joiner := testClient(t, ts.URL, "")
+	if _, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{
+		DeviceName: strings.Repeat("a", maxDeviceName+1), Platform: "iOS", PublicKey: testPublicKey(t),
+	}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("long name error = %v", err)
+	}
+	if _, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{
+		DeviceName: "Phone", Platform: strings.Repeat("a", maxDevicePlatform+1), PublicKey: testPublicKey(t),
+	}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("long platform error = %v", err)
+	}
+	joined, err := joiner.ClaimPairing(ctx, created.Code, protocol.PairingClaim{
+		DeviceName: "Phone", Platform: "iOS", PublicKey: testPublicKey(t),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := host.ConfirmPairing(ctx, created.PairingID, protocol.PairingConfirm{
+		SASOK: true, KeyEnvelope: strings.Repeat("x", maxKeyEnvelopeSize+1),
+	}); !apiCode(err, http.StatusBadRequest, "invalid_request") {
+		t.Fatalf("oversized envelope error = %v", err)
+	}
+	if err := host.ConfirmPairing(ctx, created.PairingID, protocol.PairingConfirm{
+		SASOK: true, KeyEnvelope: "sealed",
+	}); err != nil {
+		t.Fatalf("valid confirm failed: %v", err)
+	}
+	done, err := joiner.CompletePairing(ctx, joined.PairingID, joined.ClaimToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := joiner.CompletePairing(ctx, joined.PairingID, joined.ClaimToken); !apiStatus(err, http.StatusConflict) {
+		t.Fatalf("second complete error = %v", err)
+	}
+	if _, err := joiner.CompletePairing(ctx, joined.PairingID, "wrong-token"); !apiStatus(err, http.StatusUnauthorized) {
+		t.Fatalf("wrong claim token error = %v", err)
+	}
+	if done.Token == "" {
+		t.Fatal("completed pairing returned no token")
+	}
+}
+
+func TestPairingRejectsMalformedCode(t *testing.T) {
+	ctx := context.Background()
+	_, _, ts, _ := newTestRelay(t, 0)
+	joiner := testClient(t, ts.URL, "")
+	claim := protocol.PairingClaim{DeviceName: "Phone", Platform: "iOS", PublicKey: testPublicKey(t)}
+	for _, code := range []string{"short", "ABCD234", "ABCDEFGH"} {
+		if _, err := joiner.ClaimPairing(ctx, code, claim); !apiStatus(err, http.StatusNotFound) {
+			t.Fatalf("malformed code %q error = %v", code, err)
+		}
+	}
+}
+
+func TestExpiredPairingsArePruned(t *testing.T) {
+	ctx := context.Background()
+	store, _, ts, _ := newTestRelay(t, 0)
+	host := testClient(t, ts.URL, "test-token")
+	created, err := host.CreatePairing(ctx, protocol.PairingRequest{PublicKey: testPublicKey(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-48 * time.Hour).UnixMicro()
+	if _, err := store.db.Execute(ctx, "UPDATE pairing SET expires_at = ? WHERE id = ?", old, created.PairingID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := host.CreatePairing(ctx, protocol.PairingRequest{PublicKey: testPublicKey(t)}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.db.Query(ctx, "SELECT id FROM pairing WHERE id = ?", created.PairingID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows.Values) != 0 {
+		t.Fatal("expired pairing was not pruned")
 	}
 }

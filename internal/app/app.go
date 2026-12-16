@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/attachments"
@@ -27,6 +28,7 @@ type App struct {
 	Comments  []domain.Comment
 	Reminders []domain.Reminder
 	AllTodos  []domain.Todo
+	Conflicts []domain.Conflict
 	Language  i18n.Lang
 	Settings  settings.Settings
 	View      ViewMode
@@ -41,6 +43,9 @@ type App struct {
 
 	// SyncLast is the last successful sync in Unix microseconds, or 0.
 	SyncLast int64
+
+	blobMu    sync.Mutex
+	blobKnown map[string]bool
 }
 
 // SetAttachments gives the app the blob store its JSON export and backup
@@ -192,7 +197,27 @@ func (a *App) Reload(ctx context.Context) error {
 		return err
 	}
 	a.Reminders = reminders
+	conflicts, err := a.store.ListConflicts(ctx)
+	if err != nil {
+		return err
+	}
+	a.Conflicts = conflicts
 	a.syncReminders(ctx)
+	return nil
+}
+
+// DismissConflict hides a field conflict from the UI.
+func (a *App) DismissConflict(ctx context.Context, id string) error {
+	if err := a.store.DismissConflict(ctx, id); err != nil {
+		return err
+	}
+	kept := a.Conflicts[:0]
+	for _, c := range a.Conflicts {
+		if c.ID != id {
+			kept = append(kept, c)
+		}
+	}
+	a.Conflicts = kept
 	return nil
 }
 
@@ -381,6 +406,7 @@ func (a *App) MoveTodoBeside(ctx context.Context, todoID, targetID string, after
 // RebaseSync clears local sync history and records the live data as new
 // creations, so it can be uploaded to a different relay.
 func (a *App) RebaseSync(ctx context.Context) error {
+	a.clearBlobCache()
 	if err := a.store.RebaseSync(ctx); err != nil {
 		return err
 	}
@@ -562,6 +588,11 @@ func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) error {
 // Changes reports how many local operations have been recorded, so the UI
 // can debounce a sync after edits.
 func (a *App) Changes() uint64 { return a.store.Changes() }
+
+// PendingCount reports how many local operations have not reached the relay.
+func (a *App) PendingCount(ctx context.Context) (int, error) {
+	return a.store.PendingOpCount(ctx)
+}
 
 // SetSyncedAt remembers the last successful sync, or clears it at zero.
 func (a *App) SetSyncedAt(ctx context.Context, at time.Time) error {

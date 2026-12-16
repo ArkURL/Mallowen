@@ -3,8 +3,12 @@ module github.com/arkurl/Mallowen
 go 1.27.3
 
 require (
+	github.com/arkurl/mallowen-protocol v0.0.0
 	github.com/egoist/mygo v0.11.1
 	github.com/oneo-me/onevra/source v0.2026.19
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
+	golang.org/x/crypto v0.59.0
+	golang.org/x/image v0.48.0
 )
 
 require (
@@ -15,11 +19,11 @@ require (
 	github.com/klauspost/compress v1.18.6 // indirect
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/image v0.48.0 // indirect
 	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 )
 
 tool github.com/egoist/mygo/cmd/mygo
+
+replace github.com/arkurl/mallowen-protocol => ./protocol

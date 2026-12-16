@@ -21,7 +21,17 @@ var (
 	ErrPairingConflict = errors.New("relay: pairing conflict")
 	// ErrSASMismatch means the initiator rejected the pairing.
 	ErrSASMismatch = errors.New("relay: sas mismatch")
+	// ErrInvalidPublicKey means a device sent a malformed X25519 public key.
+	ErrInvalidPublicKey = errors.New("relay: invalid public key")
+	// ErrMissingKeyEnvelope means a confirmed pairing has no key envelope
+	// although the joining device supplied a public key.
+	ErrMissingKeyEnvelope = errors.New("relay: pairing key envelope is required")
+	// ErrInvalidKeyEnvelope means a key envelope exceeds the size limit.
+	ErrInvalidKeyEnvelope = errors.New("relay: key envelope is too large")
 )
+
+// maxKeyEnvelopeSize bounds a sealed keyring envelope stored by the relay.
+const maxKeyEnvelopeSize = 16 << 10
 
 // Pairing is one short-lived device pairing session.
 type Pairing struct {
@@ -44,6 +54,7 @@ type DeviceInfo struct {
 	ID         string
 	Name       string
 	Platform   string
+	PublicKey  string
 	CreatedAt  int64
 	LastSeenAt int64
 	RevokedAt  int64
@@ -76,10 +87,54 @@ func randomSecret(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
+// validPublicKey accepts an empty key (legacy plaintext pairing) or a
+// base64url-encoded 32-byte X25519 public key.
+func validPublicKey(key string) bool {
+	if key == "" {
+		return true
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(key)
+	return err == nil && len(raw) == 32
+}
+
+func validPairingCode(code string) bool {
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if len(code) != 8 {
+		return false
+	}
+	for i := 0; i < len(code); i++ {
+		if !strings.ContainsRune(pairingAlphabet, rune(code[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 // CreatePairing starts a session for the authenticated device and returns
 // the code the other device types in. Only the code hash is stored.
 func (s *Store) CreatePairing(ctx context.Context, device Device, publicKey string) (Pairing, string, error) {
+	publicKey = strings.TrimSpace(publicKey)
+	if !validPublicKey(publicKey) {
+		return Pairing{}, "", ErrInvalidPublicKey
+	}
+	if publicKey != "" {
+		if _, err := s.db.Execute(ctx,
+			"UPDATE device SET public_key = ? WHERE id = ? AND workspace_id = ?",
+			publicKey, device.ID, device.WorkspaceID); err != nil {
+			return Pairing{}, "", err
+		}
+	}
 	now := time.Now().UnixMicro()
+	// Expired sessions are short-lived; prune old rows opportunistically so
+	// the pairing table does not grow without bound.
+	_, _ = s.db.Execute(ctx, "DELETE FROM pairing WHERE expires_at < ?", now-int64(24*time.Hour/time.Microsecond))
+	// Only one active pairing session per initiating device: a new code
+	// supersedes any earlier pending/claimed/confirmed session.
+	if _, err := s.db.Execute(ctx,
+		"UPDATE pairing SET status = 'cancelled' WHERE workspace_id = ? AND initiator_device = ? AND status IN ('pending', 'claimed', 'confirmed')",
+		device.WorkspaceID, device.ID); err != nil {
+		return Pairing{}, "", err
+	}
 	for attempt := 0; attempt < 5; attempt++ {
 		code, err := pairingCode()
 		if err != nil {
@@ -103,6 +158,13 @@ func (s *Store) CreatePairing(ctx context.Context, device Device, publicKey stri
 // ClaimPairing joins a session with its code and returns the pairing plus
 // the one-time claim token.
 func (s *Store) ClaimPairing(ctx context.Context, code, name, platform, publicKey string) (Pairing, string, error) {
+	if !validPairingCode(code) {
+		return Pairing{}, "", ErrNotFound
+	}
+	publicKey = strings.TrimSpace(publicKey)
+	if !validPublicKey(publicKey) {
+		return Pairing{}, "", ErrInvalidPublicKey
+	}
 	rows, err := s.db.Query(ctx,
 		"SELECT id, workspace_id, initiator_device, initiator_public_key, claimer_name, claimer_platform, claimer_public_key, status, key_envelope, expires_at, confirmed_at, completed_at FROM pairing WHERE code_hash = ?",
 		pairingHash(code))
@@ -177,6 +239,12 @@ func (s *Store) ConfirmPairing(ctx context.Context, deviceID, id string, sasOK b
 		}
 		return ErrSASMismatch
 	}
+	if strings.TrimSpace(keyEnvelope) == "" && p.ClaimerPublic != "" {
+		return ErrMissingKeyEnvelope
+	}
+	if len(keyEnvelope) > maxKeyEnvelopeSize {
+		return ErrInvalidKeyEnvelope
+	}
 	res, err := s.db.Execute(ctx,
 		"UPDATE pairing SET status = 'confirmed', key_envelope = ?, confirmed_at = ? WHERE id = ? AND status = 'claimed' AND expires_at > ?",
 		keyEnvelope, now, id, now)
@@ -189,41 +257,42 @@ func (s *Store) ConfirmPairing(ctx context.Context, deviceID, id string, sasOK b
 	return nil
 }
 
-// CompletePairing creates the joining device and returns its bearer token.
-func (s *Store) CompletePairing(ctx context.Context, claimToken string) (Device, string, error) {
+// CompletePairing creates the joining device and returns its bearer token
+// and sealed keyring envelope.
+func (s *Store) CompletePairing(ctx context.Context, claimToken string) (Device, string, string, error) {
 	if strings.TrimSpace(claimToken) == "" {
-		return Device{}, "", ErrUnauthorized
+		return Device{}, "", "", ErrUnauthorized
 	}
 	sum := sha256.Sum256([]byte(claimToken))
 	rows, err := s.db.Query(ctx,
 		"SELECT id, workspace_id, initiator_device, initiator_public_key, claimer_name, claimer_platform, claimer_public_key, status, key_envelope, expires_at, confirmed_at, completed_at FROM pairing WHERE claim_token_hash = ?",
 		sum[:])
 	if err != nil {
-		return Device{}, "", err
+		return Device{}, "", "", err
 	}
 	if len(rows.Values) == 0 {
-		return Device{}, "", ErrUnauthorized
+		return Device{}, "", "", ErrUnauthorized
 	}
 	p := pairingFromRow(rows.Values[0])
 	now := time.Now().UnixMicro()
 	if p.Status == "completed" {
-		return Device{}, "", ErrPairingConflict
+		return Device{}, "", "", ErrPairingConflict
 	}
 	if p.ExpiresAt <= now {
-		return Device{}, "", ErrPairingExpired
+		return Device{}, "", "", ErrPairingExpired
 	}
 	if p.Status != "confirmed" {
-		return Device{}, "", ErrPairingConflict
+		return Device{}, "", "", ErrPairingConflict
 	}
 	token, err := randomSecret(32)
 	if err != nil {
-		return Device{}, "", err
+		return Device{}, "", "", err
 	}
 	deviceID := domain.NewID()
 	tokenHash := sha256.Sum256([]byte(token))
 	stmts := []mysqlite.Statement{
 		{
-			SQL:  "INSERT INTO device(id, workspace_id, name, platform, token_hash, created_at, last_seen_at, revoked_at) SELECT ?, workspace_id, ?, ?, ?, ?, ?, 0 FROM pairing WHERE id = ? AND status = 'confirmed' AND expires_at > ?",
+			SQL:  "INSERT INTO device(id, workspace_id, name, platform, public_key, key_envelope, token_hash, created_at, last_seen_at, revoked_at) SELECT ?, workspace_id, ?, ?, claimer_public_key, key_envelope, ?, ?, ?, 0 FROM pairing WHERE id = ? AND status = 'confirmed' AND expires_at > ?",
 			Args: []any{deviceID, p.ClaimerName, p.ClaimerPlatform, tokenHash[:], now, now, p.ID, now},
 		},
 		{
@@ -233,21 +302,21 @@ func (s *Store) CompletePairing(ctx context.Context, claimToken string) (Device,
 	}
 	results, err := s.db.Transaction(ctx, stmts)
 	if err != nil {
-		return Device{}, "", err
+		return Device{}, "", "", err
 	}
 	if len(results) == 0 || results[0].Changes == 0 {
 		if time.Now().UnixMicro() >= p.ExpiresAt {
-			return Device{}, "", ErrPairingExpired
+			return Device{}, "", "", ErrPairingExpired
 		}
-		return Device{}, "", ErrPairingConflict
+		return Device{}, "", "", ErrPairingConflict
 	}
-	return Device{ID: deviceID, WorkspaceID: p.workspaceID, Name: p.ClaimerName, Platform: p.ClaimerPlatform}, token, nil
+	return Device{ID: deviceID, WorkspaceID: p.workspaceID, Name: p.ClaimerName, Platform: p.ClaimerPlatform}, token, p.KeyEnvelope, nil
 }
 
 // Devices lists the workspace's devices.
 func (s *Store) Devices(ctx context.Context) ([]DeviceInfo, error) {
 	rows, err := s.db.Query(ctx,
-		"SELECT id, name, platform, created_at, last_seen_at, revoked_at FROM device WHERE workspace_id = ? ORDER BY created_at, id",
+		"SELECT id, name, platform, public_key, created_at, last_seen_at, revoked_at FROM device WHERE workspace_id = ? ORDER BY created_at, id",
 		s.workspace)
 	if err != nil {
 		return nil, err
@@ -255,8 +324,8 @@ func (s *Store) Devices(ctx context.Context) ([]DeviceInfo, error) {
 	out := make([]DeviceInfo, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		out = append(out, DeviceInfo{
-			ID: asString(r[0]), Name: asString(r[1]), Platform: asString(r[2]),
-			CreatedAt: asInt(r[3]), LastSeenAt: asInt(r[4]), RevokedAt: asInt(r[5]),
+			ID: asString(r[0]), Name: asString(r[1]), Platform: asString(r[2]), PublicKey: asString(r[3]),
+			CreatedAt: asInt(r[4]), LastSeenAt: asInt(r[5]), RevokedAt: asInt(r[6]),
 		})
 	}
 	return out, nil

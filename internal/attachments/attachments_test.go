@@ -3,10 +3,13 @@ package attachments
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/png"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/arkurl/Mallowen/internal/store/sqlite"
@@ -58,5 +61,13 @@ func TestPrepareAndStore(t *testing.T) {
 	}
 	if got.Sha256 != a.Sha256 || len(blob) != len(data) {
 		t.Fatal("round trip mismatch")
+	}
+
+	sum := sha256.Sum256(data)
+	if err := svc.PutBlob(hex.EncodeToString(sum[:]), data); err != nil {
+		t.Fatalf("matching PutBlob failed: %v", err)
+	}
+	if err := svc.PutBlob(hex.EncodeToString(sum[:]), []byte("tampered")); err == nil || !strings.Contains(err.Error(), "content hash") {
+		t.Fatalf("mismatched PutBlob error = %v", err)
 	}
 }

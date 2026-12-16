@@ -56,7 +56,7 @@ desktop shell. Mallowen goes the other way:
 - Swipe a row left to reveal Delete; rows without subtasks no longer show an expander
 - Project rows span the same width as the quick add field, with the expander drawn inside the row; only rows with subtasks keep room for it
 - Inline inputs (project, tag, subtask) focus themselves; Enter saves, Esc cancels
-- Completing and restoring play a system sound and animate the row, toggleable in settings
+- Completing and restoring play a system sound and animate the row, toggleable in settings; the completion sound can be picked from several presets with a preview
 - Completing a task can be undone from a snackbar; ⌘[ and ⌘] move back and forward between opened tasks
 - An activity window for creates, completions, edits, deletes, comments and reminders, filtered by today or project
 - Tags: up to four per task, added or removed in the detail panel; projects and Inbox can group tasks into tag columns
@@ -98,6 +98,7 @@ launches the development app.
 
 ```sh
 go test ./...
+(cd protocol && go test ./...)
 go vet ./...
 go tool mygo native check internal/reminders/localnotify
 ```
@@ -108,6 +109,7 @@ go tool mygo native check internal/reminders/localnotify
 | --- | --- |
 | `cmd/mallowen` | macOS app entry point and views |
 | `internal/domain` | Projects, todos, comments, reminders, IDs, ranks |
+| `protocol` | Shared sync wire protocol module with its own go.mod |
 | `internal/op` | Hybrid logical clock and operation values |
 | `internal/i18n` | Chinese/English messages, date formats, language switching |
 | `internal/store/sqlite` | Schema, migrations, CRUD, append-only op log |

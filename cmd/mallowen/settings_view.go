@@ -465,6 +465,27 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
+		if u.app.Settings.Sound {
+			names := make([]string, len(completeSoundPresets))
+			ids := make([]string, len(completeSoundPresets))
+			for i, p := range completeSoundPresets {
+				names[i] = u.t(p.LabelKey)
+				ids[i] = p.ID
+			}
+			selected := u.t(completeSoundPreset(u.app.Settings.CompleteSound).LabelKey)
+			u.settingsRow(c, u.t("settings.complete_sound"), u.t("settings.complete_sound_desc"), func() {
+				if ui.Select(c, &selected, names).Changed() {
+					for i, name := range names {
+						if name == selected {
+							u.app.Settings.CompleteSound = ids[i]
+							break
+						}
+					}
+					u.saveSettings()
+					u.playSound(u.completeSoundPath())
+				}
+			})
+		}
 	})
 }
 

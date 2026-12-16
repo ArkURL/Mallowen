@@ -21,6 +21,7 @@ type Settings struct {
 	Notifications     bool              `json:"notifications"`
 	ReminderLead      int               `json:"reminder_lead_minutes"`
 	Sound             bool              `json:"sound"`
+	CompleteSound     string            `json:"complete_sound"` // tink, pop, glass, ping, hero, submarine, funk, bottle
 	ConfirmDelete     bool              `json:"confirm_delete"`
 	ShowCompleted     bool              `json:"show_completed"`
 	ShowCompletedView bool              `json:"show_completed_view"`
@@ -48,6 +49,7 @@ func Default() Settings {
 		Notifications:     true,
 		ReminderLead:      10,
 		Sound:             true,
+		CompleteSound:     "tink",
 		ConfirmDelete:     true,
 		ShowCompleted:     false,
 		ShowCounts:        true,
@@ -69,6 +71,9 @@ func Load(raw string) Settings {
 	_ = json.Unmarshal([]byte(raw), &s)
 	if s.Palette == "" {
 		s.Palette = "mallow"
+	}
+	if s.CompleteSound == "" {
+		s.CompleteSound = "tink"
 	}
 	if s.TagColors == nil {
 		s.TagColors = map[string]string{}

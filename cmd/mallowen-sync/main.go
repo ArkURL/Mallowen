@@ -111,7 +111,7 @@ func main() {
 		log.Printf("server already has devices; -token is ignored")
 	}
 
-	logger := log.New(os.Stdout, "", log.LstdFlags)
+	logger := log.New(os.Stdout, "", 0)
 	server, err := relay.New(store, *blobDir, *maxBlob, logger)
 	if err != nil {
 		log.Fatalf("start relay: %v", err)

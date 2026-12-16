@@ -2,10 +2,14 @@ package relay
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -13,19 +17,23 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
-	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
 
 const (
 	// DefaultMaxBlob is the default attachment size limit.
 	DefaultMaxBlob = 25 << 20
 	// DefaultBlobQuota is the default attachment storage per workspace.
-	DefaultBlobQuota = 5 << 30
-	maxPushOps       = 500
-	maxPushBody      = 8 << 20
-	maxSnapshot      = 64 << 20
+	DefaultBlobQuota  = 5 << 30
+	maxPushOps        = 500
+	maxPushBody       = 8 << 20
+	maxSnapshot       = 64 << 20
+	maxDeviceName     = 80
+	maxDevicePlatform = 40
 )
 
 // Server is the relay's HTTP surface.
@@ -33,18 +41,34 @@ type Server struct {
 	store   *Store
 	blobs   string
 	maxBlob int64
-	logger  *log.Logger
+	logger  *slog.Logger
 	handler http.Handler
-	// pairLimit bounds pairing claims per address; apiLimit bounds requests
-	// per device.
-	pairLimit *rateLimiter
-	apiLimit  *rateLimiter
+	started time.Time
+	metrics serverMetrics
+	// pairLimit bounds pairing claims per address, codeLimit per pairing
+	// code, completeLimit bounds pairing completion polls, and apiLimit
+	// bounds requests per device.
+	pairLimit     *rateLimiter
+	codeLimit     *rateLimiter
+	completeLimit *rateLimiter
+	apiLimit      *rateLimiter
 	// blobQuota caps attachment bytes; zero means unlimited. gcGrace is how
 	// long an unreferenced blob survives before it is pruned.
 	blobQuota int64
 	gcGrace   time.Duration
 	gcMu      sync.Mutex
 	lastGC    time.Time
+}
+
+// serverMetrics holds process-local counters exposed at /metrics.
+type serverMetrics struct {
+	requests        atomic.Int64
+	errors          atomic.Int64
+	inFlight        atomic.Int64
+	opsPushed       atomic.Int64
+	opsPulled       atomic.Int64
+	blobsUploaded   atomic.Int64
+	blobsDownloaded atomic.Int64
 }
 
 // New builds a server over store, writing blobs under dir. A zero maxBlob
@@ -66,11 +90,15 @@ func New(store *Store, dir string, maxBlob int64, logger *log.Logger) (*Server, 
 		logger = log.New(io.Discard, "", 0)
 	}
 	s := &Server{
-		store: store, blobs: dir, maxBlob: maxBlob, logger: logger,
-		pairLimit: newRateLimiter(0.5, 10),
-		apiLimit:  newRateLimiter(100, 200),
-		blobQuota: DefaultBlobQuota,
-		gcGrace:   7 * 24 * time.Hour,
+		store: store, blobs: dir, maxBlob: maxBlob,
+		logger:        slog.New(slog.NewJSONHandler(logger.Writer(), nil)),
+		started:       time.Now(),
+		pairLimit:     newRateLimiter(0.5, 10),
+		codeLimit:     newRateLimiter(0.05, 5),
+		completeLimit: newRateLimiter(2, 30),
+		apiLimit:      newRateLimiter(100, 200),
+		blobQuota:     DefaultBlobQuota,
+		gcGrace:       7 * 24 * time.Hour,
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -90,6 +118,7 @@ func (s *Server) SetBlobQuota(bytes int64) {
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.health)
+	mux.HandleFunc("/metrics", s.metricsHandler)
 	mux.HandleFunc("/v1/ops", s.ops)
 	mux.HandleFunc("/v1/snapshot", s.snapshot)
 	mux.HandleFunc("/v1/blobs/", s.blob)
@@ -97,6 +126,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/pairings/", s.pairings)
 	mux.HandleFunc("/v1/devices", s.devices)
 	mux.HandleFunc("/v1/devices/", s.devices)
+	mux.HandleFunc("/v1/key", s.workspaceKey)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
@@ -110,6 +140,25 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = io.WriteString(w, "ok\n")
+}
+
+func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	writeMetric := func(name, help, kind string, value int64) {
+		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s %d\n", name, help, name, kind, name, value)
+	}
+	writeMetric("mallowen_relay_requests_total", "Total HTTP requests.", "counter", s.metrics.requests.Load())
+	writeMetric("mallowen_relay_request_errors_total", "HTTP responses with status 5xx.", "counter", s.metrics.errors.Load())
+	writeMetric("mallowen_relay_requests_in_flight", "HTTP requests being handled.", "gauge", s.metrics.inFlight.Load())
+	writeMetric("mallowen_relay_ops_pushed_total", "Operations accepted from clients.", "counter", s.metrics.opsPushed.Load())
+	writeMetric("mallowen_relay_ops_pulled_total", "Operations served to clients.", "counter", s.metrics.opsPulled.Load())
+	writeMetric("mallowen_relay_blobs_uploaded_total", "New blobs stored.", "counter", s.metrics.blobsUploaded.Load())
+	writeMetric("mallowen_relay_blobs_downloaded_total", "Blob downloads served.", "counter", s.metrics.blobsDownloaded.Load())
+	writeMetric("mallowen_relay_up_seconds", "Seconds since the relay started.", "gauge", int64(time.Since(s.started).Seconds()))
 }
 
 func (s *Server) ops(w http.ResponseWriter, r *http.Request) {
@@ -128,7 +177,7 @@ func (s *Server) ops(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) push(w http.ResponseWriter, r *http.Request, device Device) {
-	var req syncer.PushRequest
+	var req protocol.PushRequest
 	body := http.MaxBytesReader(w, r.Body, maxPushBody)
 	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -148,6 +197,7 @@ func (s *Server) push(w http.ResponseWriter, r *http.Request, device Device) {
 		s.fail(w, err)
 		return
 	}
+	s.metrics.opsPushed.Add(int64(len(result.Accepted)))
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -187,6 +237,7 @@ func (s *Server) pull(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	s.metrics.opsPulled.Add(int64(len(result.Ops)))
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -227,7 +278,7 @@ func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close()
-	w.Header().Set(syncer.SnapshotSeqHeader, strconv.FormatInt(info.Seq, 10))
+	w.Header().Set(protocol.SnapshotSeqHeader, strconv.FormatInt(info.Seq, 10))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeContent(w, r, info.Path, time.UnixMicro(info.CreatedAt), f)
 }
@@ -235,7 +286,7 @@ func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) {
 // putSnapshot stores a snapshot covering X-Mallowen-Seq. The sequence must
 // exist in the operation log and must not go back behind the stored one.
 func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
-	seq, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get(syncer.SnapshotSeqHeader)), 10, 64)
+	seq, err := strconv.ParseInt(strings.TrimSpace(r.Header.Get(protocol.SnapshotSeqHeader)), 10, 64)
 	if err != nil || seq <= 0 {
 		writeError(w, http.StatusBadRequest, "invalid_request", "X-Mallowen-Seq must be a positive integer")
 		return
@@ -264,6 +315,14 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	// Operations at or below the stored snapshot are compacted away, so the
+	// snapshot's own sequence is still a valid upper bound for a rebuild.
+	if info, snapErr := s.store.LatestSnapshot(r.Context()); snapErr == nil && info.Seq > maxSeq {
+		maxSeq = info.Seq
+	} else if snapErr != nil && !errors.Is(snapErr, ErrNotFound) {
+		s.fail(w, snapErr)
+		return
+	}
 	if seq > maxSeq {
 		writeError(w, http.StatusConflict, "snapshot_ahead", "snapshot covers operations the relay does not have")
 		return
@@ -289,7 +348,7 @@ func (s *Server) putSnapshot(w http.ResponseWriter, r *http.Request) {
 	// The snapshot covers everything up to seq, so the operations below it
 	// are no longer needed. Devices behind it adopt the snapshot.
 	if _, err := s.store.DeleteOpsThrough(r.Context(), seq); err != nil {
-		s.logger.Printf("relay: compact operations through %d: %v", seq, err)
+		s.logger.Error("compact operations", "seq", seq, "error", err)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -358,7 +417,7 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 // no device references any more.
 func (s *Server) retainBlobs(w http.ResponseWriter, r *http.Request, device Device) {
 	body := http.MaxBytesReader(w, r.Body, 4<<20)
-	var req syncer.BlobRetain
+	var req protocol.BlobRetain
 	if err := json.NewDecoder(body).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body")
 		return
@@ -398,14 +457,14 @@ func (s *Server) maybePruneBlobs(ctx context.Context) {
 	}
 	shas, err := s.store.PruneBlobs(ctx, time.Now().Add(-grace).UnixMicro())
 	if err != nil {
-		s.logger.Printf("relay: prune blobs: %v", err)
+		s.logger.Error("prune blobs", "error", err)
 		return
 	}
 	for _, sha := range shas {
 		_ = os.Remove(s.blobPath(sha))
 	}
 	if len(shas) > 0 {
-		s.logger.Printf("relay: pruned %d unused blobs", len(shas))
+		s.logger.Info("pruned unused blobs", "count", len(shas))
 	}
 }
 
@@ -425,9 +484,11 @@ func (s *Server) putBlob(w http.ResponseWriter, r *http.Request, sha string) {
 		writeError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "blob exceeds the size limit")
 		return
 	}
-	if got := blobHash(data); got != sha {
-		writeError(w, http.StatusBadRequest, "blob_hash_mismatch", "blob does not match its hash")
-		return
+	if r.Header.Get(protocol.BlobEncryptedHeader) != "1" {
+		if got := blobHash(data); got != sha {
+			writeError(w, http.StatusBadRequest, "blob_hash_mismatch", "blob does not match its hash")
+			return
+		}
 	}
 	if s.blobQuota > 0 {
 		_, statErr := os.Stat(s.blobPath(sha))
@@ -457,6 +518,7 @@ func (s *Server) putBlob(w http.ResponseWriter, r *http.Request, sha string) {
 		return
 	}
 	if created {
+		s.metrics.blobsUploaded.Add(1)
 		w.WriteHeader(http.StatusCreated)
 		return
 	}
@@ -481,6 +543,9 @@ func (s *Server) getBlob(w http.ResponseWriter, r *http.Request, sha string) {
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	if r.Method == http.MethodGet {
+		s.metrics.blobsDownloaded.Add(1)
+	}
 	http.ServeContent(w, r, sha, info.ModTime(), f)
 }
 
@@ -580,16 +645,16 @@ func (s *Server) createPairing(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req syncer.PairingRequest
+	var req protocol.PairingRequest
 	if !decodeJSON(w, r, &req) {
 		return
 	}
 	pairing, code, err := s.store.CreatePairing(r.Context(), device, req.PublicKey)
 	if err != nil {
-		s.fail(w, err)
+		s.pairingError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, syncer.PairingCreated{
+	writeJSON(w, http.StatusOK, protocol.PairingCreated{
 		PairingID: pairing.ID, Code: code, ExpiresAt: pairing.ExpiresAt,
 	})
 }
@@ -599,7 +664,11 @@ func (s *Server) claimPairing(w http.ResponseWriter, r *http.Request, code strin
 		rateLimited(w)
 		return
 	}
-	var req syncer.PairingClaim
+	if !s.codeLimit.allow(hex.EncodeToString(pairingHash(code))) {
+		rateLimited(w)
+		return
+	}
+	var req protocol.PairingClaim
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -611,12 +680,16 @@ func (s *Server) claimPairing(w http.ResponseWriter, r *http.Request, code strin
 	if platform == "" {
 		platform = "unknown"
 	}
+	if utf8.RuneCountInString(name) > maxDeviceName || utf8.RuneCountInString(platform) > maxDevicePlatform {
+		writeError(w, http.StatusBadRequest, "invalid_request", "device name or platform is too long")
+		return
+	}
 	pairing, token, err := s.store.ClaimPairing(r.Context(), code, name, platform, req.PublicKey)
 	if err != nil {
 		s.pairingError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, syncer.PairingJoined{
+	writeJSON(w, http.StatusOK, protocol.PairingJoined{
 		PairingID: pairing.ID, InitiatorPublicKey: pairing.InitiatorPublic,
 		ExpiresAt: pairing.ExpiresAt, ClaimToken: token,
 	})
@@ -632,10 +705,11 @@ func (s *Server) pairingStatus(w http.ResponseWriter, r *http.Request, id string
 		s.pairingError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, syncer.PairingStatus{
+	writeJSON(w, http.StatusOK, protocol.PairingStatus{
 		PairingID: pairing.ID, Status: pairing.Status,
 		ClaimerName: pairing.ClaimerName, ClaimerPlatform: pairing.ClaimerPlatform,
-		ClaimerPublicKey: pairing.ClaimerPublic, ExpiresAt: pairing.ExpiresAt,
+		ClaimerPublicKey: pairing.ClaimerPublic, KeyEnvelope: pairing.KeyEnvelope,
+		ExpiresAt: pairing.ExpiresAt,
 	})
 }
 
@@ -644,7 +718,7 @@ func (s *Server) confirmPairing(w http.ResponseWriter, r *http.Request, id strin
 	if !ok {
 		return
 	}
-	var req syncer.PairingConfirm
+	var req protocol.PairingConfirm
 	if !decodeJSON(w, r, &req) {
 		return
 	}
@@ -656,7 +730,7 @@ func (s *Server) confirmPairing(w http.ResponseWriter, r *http.Request, id strin
 }
 
 func (s *Server) completePairing(w http.ResponseWriter, r *http.Request) {
-	if !s.pairLimit.allow(clientKey(r)) {
+	if !s.completeLimit.allow(clientKey(r)) {
 		rateLimited(w)
 		return
 	}
@@ -666,40 +740,67 @@ func (s *Server) completePairing(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "unauthorized", "missing pairing token")
 		return
 	}
-	device, token, err := s.store.CompletePairing(r.Context(), token)
+	device, token, envelope, err := s.store.CompletePairing(r.Context(), token)
 	if err != nil {
 		s.pairingError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, syncer.PairingCompleted{
+	writeJSON(w, http.StatusOK, protocol.PairingCompleted{
 		DeviceID: device.ID, Token: token, WorkspaceID: device.WorkspaceID,
+		KeyEnvelope: envelope,
 	})
 }
 
 func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/v1/devices"), "/")
 	if path != "" {
-		if r.Method != http.MethodDelete {
-			methodNotAllowed(w, "DELETE")
-			return
+		switch r.Method {
+		case http.MethodDelete:
+			if _, ok := s.authenticate(w, r); !ok {
+				return
+			}
+			if err := s.store.RevokeDevice(r.Context(), path); err != nil {
+				s.fail(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case http.MethodPatch:
+			if _, ok := s.authenticate(w, r); !ok {
+				return
+			}
+			var req protocol.DeviceRename
+			if !decodeJSON(w, r, &req) {
+				return
+			}
+			name := strings.TrimSpace(req.Name)
+			if name == "" {
+				writeError(w, http.StatusBadRequest, "invalid_request", "device name is empty")
+				return
+			}
+			if utf8.RuneCountInString(name) > maxDeviceName {
+				writeError(w, http.StatusBadRequest, "invalid_request", "device name is too long")
+				return
+			}
+			if err := s.store.RenameDevice(r.Context(), path, name); err != nil {
+				if errors.Is(err, ErrNotFound) {
+					writeError(w, http.StatusNotFound, "not_found", "device not found")
+					return
+				}
+				s.fail(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			methodNotAllowed(w, "PATCH, DELETE")
 		}
-		device, ok := s.authenticate(w, r)
-		if !ok {
-			return
-		}
-		_ = device
-		if err := s.store.RevokeDevice(r.Context(), path); err != nil {
-			s.fail(w, err)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.Method != http.MethodGet {
 		methodNotAllowed(w, "GET")
 		return
 	}
-	if _, ok := s.authenticate(w, r); !ok {
+	device, ok := s.authenticate(w, r)
+	if !ok {
 		return
 	}
 	list, err := s.store.Devices(r.Context())
@@ -707,14 +808,54 @@ func (s *Server) devices(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	out := syncer.DeviceList{Devices: make([]syncer.DeviceInfo, 0, len(list))}
+	out := protocol.DeviceList{Devices: make([]protocol.DeviceInfo, 0, len(list))}
 	for _, d := range list {
-		out.Devices = append(out.Devices, syncer.DeviceInfo{
-			ID: d.ID, Name: d.Name, Platform: d.Platform,
+		out.Devices = append(out.Devices, protocol.DeviceInfo{
+			ID: d.ID, Name: d.Name, Platform: d.Platform, PublicKey: d.PublicKey,
 			CreatedAt: d.CreatedAt, LastSeenAt: d.LastSeenAt, RevokedAt: d.RevokedAt,
+			Current: d.ID == device.ID,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) workspaceKey(w http.ResponseWriter, r *http.Request) {
+	device, ok := s.authenticate(w, r)
+	if !ok {
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		version, envelope, err := s.store.DeviceKey(r.Context(), device.ID)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, protocol.WorkspaceKey{Version: version, KeyEnvelope: envelope})
+	case http.MethodPut:
+		var req protocol.WorkspaceKeyUpdate
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		envelopes := make(map[string]string, len(req.Envelopes))
+		for _, e := range req.Envelopes {
+			envelopes[e.DeviceID] = e.KeyEnvelope
+		}
+		if err := s.store.RotateWorkspaceKey(r.Context(), req.Version, envelopes); err != nil {
+			switch {
+			case errors.Is(err, ErrKeyVersion):
+				writeError(w, http.StatusConflict, "key_version_conflict", "key version is not the next one")
+			case errors.Is(err, ErrInvalidKeyUpdate):
+				writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+			default:
+				s.fail(w, err)
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		methodNotAllowed(w, "GET, PUT")
+	}
 }
 
 func (s *Server) pairingError(w http.ResponseWriter, err error) {
@@ -725,6 +866,12 @@ func (s *Server) pairingError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "pairing_conflict", "pairing is no longer available")
 	case errors.Is(err, ErrSASMismatch):
 		writeError(w, http.StatusConflict, "sas_mismatch", "the pairing was rejected")
+	case errors.Is(err, ErrInvalidPublicKey):
+		writeError(w, http.StatusBadRequest, "invalid_request", "public_key must be a base64url X25519 public key")
+	case errors.Is(err, ErrMissingKeyEnvelope):
+		writeError(w, http.StatusBadRequest, "invalid_request", "key envelope is required")
+	case errors.Is(err, ErrInvalidKeyEnvelope):
+		writeError(w, http.StatusBadRequest, "invalid_request", "key envelope is too large")
 	case errors.Is(err, ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "pairing not found")
 	case errors.Is(err, ErrUnauthorized):
@@ -777,6 +924,9 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (Device, b
 		rateLimited(w)
 		return Device{}, false
 	}
+	if sw, ok := w.(*statusWriter); ok {
+		sw.deviceID = device.ID
+	}
 	return device, true
 }
 
@@ -795,28 +945,112 @@ func clientKey(r *http.Request) string {
 	return host
 }
 
+// redactLogPath hides pairing codes and session ids from request logs so a
+// copied log does not leak a short-lived pairing secret.
+func redactLogPath(path string) string {
+	if !strings.HasPrefix(path, "/v1/pairings/") {
+		return path
+	}
+	rest := strings.TrimPrefix(path, "/v1/pairings/")
+	if rest == "" {
+		return path
+	}
+	parts := strings.Split(rest, "/")
+	label := "{id}"
+	if len(parts) == 2 && parts[1] == "claim" {
+		label = "{code}"
+	}
+	parts[0] = label
+	return "/v1/pairings/" + strings.Join(parts, "/")
+}
+
 func (s *Server) fail(w http.ResponseWriter, err error) {
-	s.logger.Printf("relay: %v", err)
+	if sw, ok := w.(*statusWriter); ok {
+		sw.err = err.Error()
+		s.logger.Error("internal error", "request_id", sw.requestID, "error", err)
+	} else {
+		s.logger.Error("internal error", "error", err)
+	}
 	writeError(w, http.StatusInternalServerError, "internal", "internal server error")
+}
+
+type requestIDKey struct{}
+
+// cleanRequestID keeps a client-supplied request id when it is short and
+// printable, so tracing headers survive proxies without allowing log injection.
+func cleanRequestID(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || len(id) > 128 {
+		return ""
+	}
+	for _, r := range id {
+		if r < 0x21 || r > 0x7e {
+			return ""
+		}
+	}
+	return id
+}
+
+func newRequestID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 16)
+	}
+	return hex.EncodeToString(b[:])
 }
 
 func (s *Server) withLogging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := cleanRequestID(r.Header.Get("X-Request-Id"))
+		if id == "" {
+			id = newRequestID()
+		}
+		w.Header().Set("X-Request-Id", id)
 		w.Header().Set("X-Mallowen-Server-Version", "1")
+		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, id))
 		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w}
+		sw := &statusWriter{ResponseWriter: w, requestID: id}
+		s.metrics.inFlight.Add(1)
+		defer s.metrics.inFlight.Add(-1)
 		next.ServeHTTP(sw, r)
 		status := sw.status
 		if status == 0 {
 			status = http.StatusOK
 		}
-		s.logger.Printf("%s %s %d %s", r.Method, r.URL.Path, status, time.Since(start).Round(time.Millisecond))
+		duration := time.Since(start)
+		s.metrics.requests.Add(1)
+		if status >= 500 {
+			s.metrics.errors.Add(1)
+		}
+		attrs := []any{
+			"request_id", id,
+			"method", r.Method,
+			"path", redactLogPath(r.URL.Path),
+			"status", status,
+			"duration_ms", float64(duration.Microseconds()) / 1000,
+			"bytes", sw.bytes,
+		}
+		if sw.deviceID != "" {
+			attrs = append(attrs, "device_id", sw.deviceID)
+		}
+		if sw.err != "" {
+			attrs = append(attrs, "error", sw.err)
+		}
+		if status >= 500 {
+			s.logger.Error("request", attrs...)
+		} else {
+			s.logger.Info("request", attrs...)
+		}
 	})
 }
 
 type statusWriter struct {
 	http.ResponseWriter
-	status int
+	status    int
+	bytes     int64
+	deviceID  string
+	requestID string
+	err       string
 }
 
 func (w *statusWriter) WriteHeader(code int) {
@@ -830,7 +1064,9 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
 	}
-	return w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
+	w.bytes += int64(n)
+	return n, err
 }
 
 type errorBody struct {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -189,19 +190,20 @@ func BackupLoop(ctx context.Context, store *Store, blobDir, dir string, every ti
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
+	log := slog.New(slog.NewJSONHandler(logger.Writer(), nil))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		logger.Printf("relay: backup directory: %v", err)
+		log.Error("backup directory", "error", err)
 		return
 	}
 	write := func() {
 		name := filepath.Join(dir, backupPrefix+time.Now().UTC().Format("20060102T150405Z")+".zip")
 		if err := BackupArchive(ctx, store, blobDir, name); err != nil {
-			logger.Printf("relay: backup: %v", err)
+			log.Error("backup", "error", err)
 			return
 		}
-		logger.Printf("relay: backup written to %s", name)
+		log.Info("backup written", "path", name)
 		if err := pruneBackups(dir, keep); err != nil {
-			logger.Printf("relay: prune backups: %v", err)
+			log.Error("prune backups", "error", err)
 		}
 	}
 	write()

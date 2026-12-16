@@ -80,6 +80,8 @@ type uiApp struct {
 	pairStatus       string
 	pairClaimer      string
 	pairClaimerOS    string
+	pairClaimerKey   string
+	pairFrozen       bool
 	pairSAS          string
 	pairError        string
 	pairBusy         bool
@@ -90,6 +92,12 @@ type uiApp struct {
 	devicesBusy      bool
 	devicesLoaded    bool
 	devicesError     string
+	deviceEditing    string
+	deviceDraft      string
+	pairQR           *ui.Bitmap
+	pairQRKey        string
+	pendingOps       int
+	syncNotice       string
 	activityWin      *mygo.Window
 	activity         []app.Activity
 	activityToday    bool
@@ -1997,18 +2005,17 @@ func (u *uiApp) goForward(ctx context.Context) {
 
 const (
 	completeDuration = 170 * time.Millisecond
-	soundComplete    = "/System/Library/Sounds/Tink.aiff"
 	soundUndo        = "/System/Library/Sounds/Pop.aiff"
 )
 
-// playSound plays a short system sound when the window is shown and sounds
-// are on; previews and tests stay quiet.
+// playSound plays a short system sound when the app window is shown and
+// sounds are on; previews and tests stay quiet.
 func (u *uiApp) playSound(path string) {
-	if u.win == nil || !u.app.Settings.Sound {
+	if (u.win == nil && u.settingsWin == nil) || !u.app.Settings.Sound {
 		return
 	}
 	go func() {
-		if runtime.GOOS == "darwin" {
+		if runtime.GOOS == "darwin" && path != "" {
 			if err := exec.Command("/usr/bin/afplay", path).Run(); err == nil {
 				return
 			}
@@ -2074,7 +2081,7 @@ func (u *uiApp) startComplete(c *ui.Context, id, title string) {
 		}
 	}
 	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), undo)
-	u.playSound(soundComplete)
+	u.playSound(u.completeSoundPath())
 
 	if u.win == nil {
 		u.commitComplete(context.Background(), id)
@@ -2805,6 +2812,7 @@ func (u *uiApp) detail(c *ui.Context) {
 					})
 				}
 
+				u.conflictBanner(c, t.ID)
 				ui.Divider(c)
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 					ui.Text(c, u.t("app.schedule")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
@@ -3119,6 +3127,7 @@ func main() {
 		u.shell = shell
 		win = shell.Window()
 		u.win = win
+		u.refreshPending()
 		if u.app.Settings.SyncURL != "" {
 			go func() {
 				token, err := u.loadSyncToken()
@@ -3143,6 +3152,7 @@ func main() {
 				if u.win != win {
 					return
 				}
+				u.refreshPending()
 				u.scheduleSync()
 			})
 		})

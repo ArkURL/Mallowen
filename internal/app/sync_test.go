@@ -9,6 +9,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/domain"
 	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
 
 func TestApplyRemoteOpsUsesFieldClocks(t *testing.T) {
@@ -100,19 +101,19 @@ func TestSyncOncePushesAndPulls(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/ops":
-			var req syncer.PushRequest
+			var req protocol.PushRequest
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Errorf("decode push: %v", err)
 			}
-			accepted := make([]syncer.OpSeq, 0, len(req.Ops))
+			accepted := make([]protocol.OpSeq, 0, len(req.Ops))
 			for _, op := range req.Ops {
 				seq++
-				accepted = append(accepted, syncer.OpSeq{ID: op.ID, Seq: seq})
+				accepted = append(accepted, protocol.OpSeq{ID: op.ID, Seq: seq})
 			}
-			_ = json.NewEncoder(w).Encode(syncer.PushResult{Accepted: accepted})
+			_ = json.NewEncoder(w).Encode(protocol.PushResult{Accepted: accepted})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/ops":
-			_ = json.NewEncoder(w).Encode(syncer.PullResult{
-				Ops: []syncer.Op{{
+			_ = json.NewEncoder(w).Encode(protocol.PullResult{
+				Ops: []protocol.Op{{
 					ID: "remote-title", DeviceID: "other", Entity: "todo", EntityID: id,
 					Field: "title", Value: `"from server"`, HLC: remoteHLC, ServerSeq: 99, CreatedAt: 1,
 				}},

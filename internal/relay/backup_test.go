@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/arkurl/Mallowen/internal/syncer"
+	protocol "github.com/arkurl/mallowen-protocol"
 )
 
 func TestBackupRestoreRoundTrip(t *testing.T) {
@@ -24,7 +25,7 @@ func TestBackupRestoreRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.PushOps(ctx, device, []syncer.Op{syncer.FromDomain(todoOp("op-1", "1000.0.mac"))}); err != nil {
+	if _, err := store.PushOps(ctx, device, []protocol.Op{syncer.FromDomain(todoOp("op-1", "1000.0.mac"))}); err != nil {
 		t.Fatal(err)
 	}
 	blobDir := filepath.Join(srcDir, "blobs")

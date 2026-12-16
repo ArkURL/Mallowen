@@ -244,3 +244,46 @@ func TestDecodeSnapshotRejectsMismatch(t *testing.T) {
 		t.Fatal("accepted a snapshot with no projects")
 	}
 }
+
+func TestRebuildSnapshotUploadsImmediately(t *testing.T) {
+	ctx := context.Background()
+	_, client := newSnapshotRelay(t)
+	a := newTestApp(t)
+	if _, err := a.AddTodo(ctx, "first", ""); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.PendingCount(ctx); err != nil || n == 0 {
+		t.Fatalf("pending before sync = %d, %v", n, err)
+	}
+	if _, err := a.SyncOnce(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := a.PendingCount(ctx); err != nil || n != 0 {
+		t.Fatalf("pending after sync = %d, %v", n, err)
+	}
+	first, err := client.SnapshotSeq(ctx)
+	if err != nil || first == 0 {
+		t.Fatalf("initial snapshot seq = %d, %v", first, err)
+	}
+	// One more edit and sync stays below snapshotInterval, so no snapshot
+	// is written until the manual rebuild.
+	if _, err := a.AddTodo(ctx, "second", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.SyncOnce(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if seq, err := client.SnapshotSeq(ctx); err != nil || seq != first {
+		t.Fatalf("snapshot advanced without rebuild: %d, %v", seq, err)
+	}
+	if err := a.RebuildSnapshot(ctx, client); err != nil {
+		t.Fatal(err)
+	}
+	if seq, err := client.SnapshotSeq(ctx); err != nil || seq <= first {
+		t.Fatalf("rebuilt snapshot seq = %d, %v (want > %d)", seq, err, first)
+	}
+	// Rebuilding at the same cursor again must also succeed.
+	if err := a.RebuildSnapshot(ctx, client); err != nil {
+		t.Fatalf("rebuild at same seq: %v", err)
+	}
+}

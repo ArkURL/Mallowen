@@ -66,8 +66,63 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-// migrate adds columns to databases made by earlier versions.
+// migration upgrades the local schema to a version. Versions are recorded in
+// SQLite's user_version pragma, so each upgrade runs once in order.
+type migration struct {
+	version int
+	apply   func(ctx context.Context, s *Store) error
+}
+
+// migrations is append-only: add new versions at the end and never edit a
+// released one. Version 1 is the baseline that brings databases from earlier
+// builds up to the current schema; every step is idempotent so fresh
+// databases and old ones both pass through it.
+var migrations = []migration{
+	{version: 1, apply: migrateV1},
+	{version: 2, apply: migrateV2},
+}
+
+func latestSchemaVersion() int {
+	return migrations[len(migrations)-1].version
+}
+
+func (s *Store) schemaVersion(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "PRAGMA user_version")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return int(asInt(rows.Values[0][0])), nil
+}
+
+// migrate upgrades the schema and refuses databases written by a newer build.
 func (s *Store) migrate(ctx context.Context) error {
+	current, err := s.schemaVersion(ctx)
+	if err != nil {
+		return err
+	}
+	latest := latestSchemaVersion()
+	if current > latest {
+		return fmt.Errorf("schema version %d is newer than supported version %d", current, latest)
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		if err := m.apply(ctx, s); err != nil {
+			return fmt.Errorf("migrate schema to version %d: %w", m.version, err)
+		}
+		if _, err := s.db.Execute(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV1 adds columns to databases made by earlier versions.
+func migrateV1(ctx context.Context, s *Store) error {
 	rows, err := s.db.Query(ctx, "PRAGMA table_info(reminder)")
 	if err != nil {
 		return err
@@ -130,6 +185,31 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if _, err := s.db.Execute(ctx, "CREATE INDEX IF NOT EXISTS op_pending ON op(server_seq, created_at)"); err != nil {
 		return err
+	}
+	return nil
+}
+
+// migrateV2 adds the local conflict log used to show silent LWW overwrites.
+func migrateV2(ctx context.Context, s *Store) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS conflict (
+			id TEXT PRIMARY KEY,
+			entity TEXT NOT NULL,
+			entity_id TEXT NOT NULL,
+			field TEXT NOT NULL,
+			kept_value TEXT NOT NULL DEFAULT '',
+			other_value TEXT NOT NULL DEFAULT '',
+			kept_hlc TEXT NOT NULL DEFAULT '',
+			other_hlc TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			dismissed_at INTEGER NOT NULL DEFAULT 0
+		)`,
+		"CREATE UNIQUE INDEX IF NOT EXISTS conflict_pair ON conflict(entity, entity_id, field, kept_hlc, other_hlc)",
+		"CREATE INDEX IF NOT EXISTS conflict_entity ON conflict(entity, entity_id, dismissed_at)",
+	} {
+		if _, err := s.db.Execute(ctx, stmt); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -815,6 +895,18 @@ func (s *Store) PendingOps(ctx context.Context, limit int) ([]domain.Op, error) 
 	return out, nil
 }
 
+// PendingOpCount counts local operations the server has not accepted yet.
+func (s *Store) PendingOpCount(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "SELECT COUNT(*) FROM op WHERE server_seq = 0 AND remote = 0")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return int(asInt(rows.Values[0][0])), nil
+}
+
 // AddRemoteOp stores an operation pulled from the server. It is kept out of
 // the pending queue even when it had no server sequence from an older relay.
 func (s *Store) AddRemoteOp(ctx context.Context, o domain.Op) error {
@@ -888,6 +980,7 @@ func (s *Store) RebaseSync(ctx context.Context) error {
 	stmts := []mysqlite.Statement{
 		{SQL: "DELETE FROM op"},
 		{SQL: "DELETE FROM field_clock"},
+		{SQL: "DELETE FROM conflict"},
 		{SQL: "DELETE FROM meta WHERE key = 'sync_cursor'"},
 	}
 	for _, p := range projects {
@@ -921,6 +1014,7 @@ func (s *Store) ReplaceAll(ctx context.Context, projects []domain.Project, todos
 		{SQL: "DELETE FROM attachment"},
 		{SQL: "DELETE FROM op"},
 		{SQL: "DELETE FROM field_clock"},
+		{SQL: "DELETE FROM conflict"},
 		{SQL: "DELETE FROM meta WHERE key = 'sync_cursor'"},
 	}
 	for _, p := range projects {

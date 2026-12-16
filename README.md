@@ -56,7 +56,7 @@ Mallowen 反过来：
 - 任务行左滑露出删除动作；没有子任务的行不再显示展开箭头
 - 项目视图的任务行与顶部快速添加栏同宽，展开箭头在行内绘制；只有带子任务的行才占箭头位置，叶子任务贴左
 - 内联输入（项目 / 标签 / 子任务）自动聚焦，Enter 保存、Esc 取消
-- 完成与撤销带系统音效和列表淡出 / 滑回动效，可在设置中关闭
+- 完成与撤销带系统音效和列表淡出 / 滑回动效，可在设置中关闭；完成提示音可选用多种系统预设并试听
 - 完成任务后可撤销（snackbar）；⌘[ / ⌘] 在打开过的任务间前进后退
 - 日志窗口：记录创建、完成、修改、删除、评论和提醒，可按今日或项目筛选
 - 标签：每个任务最多 4 个标签，在详情中添加或移除；项目/收件箱可按标签分组为分栏看板
@@ -97,6 +97,7 @@ go tool mygo dev
 
 ```sh
 go test ./...
+(cd protocol && go test ./...)
 go vet ./...
 go tool mygo native check internal/reminders/localnotify
 ```
@@ -107,6 +108,7 @@ go tool mygo native check internal/reminders/localnotify
 | --- | --- |
 | `cmd/mallowen` | macOS 应用入口与界面 |
 | `internal/domain` | Project、Todo、Comment、Reminder、ID、排序 |
+| `protocol` | 客户端与服务端共享的同步 wire 协议模块（独立 go.mod） |
 | `internal/op` | 混合逻辑时钟（HLC）与操作值 |
 | `internal/i18n` | 中英文消息、日期格式与语言切换 |
 | `internal/store/sqlite` | Schema、迁移、CRUD、append-only op log |
