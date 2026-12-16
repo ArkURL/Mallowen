@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="resources/icon.png" width="128" height="128" alt="Mallowen 应用图标">
+
 # Mallowen
 
 **本地优先的原生 macOS Todo 应用**
@@ -14,11 +16,11 @@
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Built with mygo](https://img.shields.io/badge/built%20with-mygo-6C47FF)](https://github.com/egoist/mygo)
 [![UI](https://img.shields.io/badge/UI-onevra-111111)](https://github.com/oneo-me/onevra)
-[![Status](https://img.shields.io/badge/status-alpha-orange)](#)
+[![Status](https://img.shields.io/badge/status-beta-blue)](#)
 
 </div>
 
-> **状态：Alpha。** 目前聚焦 macOS，Android 在路线图中。
+> **状态：Beta。** macOS 客户端与自托管同步服务（含端到端加密）已可用，Android 在路线图中。
 
 ## 为什么是 Mallowen
 
@@ -27,8 +29,8 @@ Mallowen 反过来：
 
 - **Local-first**：所有数据先写入本地 SQLite，离线完整可用。
 - **原生界面**：由 mygo 在 GPU 上绘制，没有 HTML、JavaScript 或 WebView。
-- **操作日志**：每次写入都会记录一个字段级 op，为后续多设备同步做准备。
-- **自己的数据**：没有遥测，没有账号，没有默认联网。
+- **操作日志**：每次写入都会记录一个字段级 op，支持多设备增量同步与冲突保留。
+- **自己的数据**：没有遥测，没有账号，默认不联网；同步连接你自建的服务器。
 
 ## 功能
 
@@ -66,12 +68,16 @@ Mallowen 反过来：
 - 默认项目、显示密度、日期与时间格式等设置
 - 深色/浅色模式，5 套精心调配的配色主题
 - SQLite 持久化 + 操作日志（op log）
+- 自托管同步：可选连接自建 relay，支持增量 op 同步、快照加速、离线冲突保留与手动重建快照
+- 端到端加密：op、附件与快照在客户端加密，支持设备配对密钥下发与密钥轮换
+- 设备配对：8 位配对码 / 二维码，6 位安全校验码，设备列表可重命名与撤销
+- 可选择的完成提示音预设与简洁的应用图标
 
 ### 平台状态
 
 | 平台 | 状态 |
 | --- | --- |
-| macOS | Alpha，可用 |
+| macOS | Beta，可用 |
 | Android | 计划中 |
 | Windows / Linux | 未验证 |
 
@@ -122,8 +128,8 @@ go tool mygo native check internal/reminders/localnotify
 
 - 数据库：`~/Library/Application Support/Mallowen Dev/mallowen.db`（开发版）
 - 图片：同目录下的 `blobs/`
-- 当前版本不发起网络请求，也没有遥测
-- 未来的云同步将作为可选的自托管服务提供
+- 默认不发起网络请求，也没有遥测
+- 启用同步后只连接你配置的自托管 relay，op、附件和快照支持端到端加密，密钥保存在系统钥匙串
 
 ## 设计预览
 
@@ -135,8 +141,8 @@ go tool mygo native check internal/reminders/localnotify
 - [x] macOS 项目与嵌套 todo
 - [x] 富文本评论与图片
 - [x] 本地提醒与系统通知
-- [ ] 搜索、快速添加、撤销
-- [ ] 自托管同步服务
+- [x] 搜索、快速添加、撤销
+- [x] 自托管同步服务（含端到端加密与设备配对）
 - [ ] MCP 与 AI 辅助
 - [ ] Android 客户端
 

@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="resources/icon.png" width="128" height="128" alt="Mallowen app icon">
+
 # Mallowen
 
 **A local-first, native macOS todo app.**
@@ -14,11 +16,11 @@ components from [onevra](https://github.com/oneo-me/onevra).
 [![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 [![Built with mygo](https://img.shields.io/badge/built%20with-mygo-6C47FF)](https://github.com/egoist/mygo)
 [![UI](https://img.shields.io/badge/UI-onevra-111111)](https://github.com/oneo-me/onevra)
-[![Status](https://img.shields.io/badge/status-alpha-orange)](#)
+[![Status](https://img.shields.io/badge/status-beta-blue)](#)
 
 </div>
 
-> **Status: Alpha.** macOS first; Android is on the roadmap.
+> **Status: Beta.** The macOS app and self-hosted sync service (with end-to-end encryption) are usable; Android is on the roadmap.
 
 ## Why Mallowen
 
@@ -27,8 +29,8 @@ desktop shell. Mallowen goes the other way:
 
 - **Local-first.** Every write lands in local SQLite first; the app works offline.
 - **Native UI.** mygo draws the interface on the GPU. No HTML, JavaScript, or WebView.
-- **Operation log.** Each write records a field-level op, ready for multi-device sync.
-- **Your data.** No telemetry, no account, no network by default.
+- **Operation log.** Each write records a field-level op, enabling incremental multi-device sync and conflict retention.
+- **Your data.** No telemetry, no account, no network by default; sync connects only to a server you host.
 
 ## Features
 
@@ -66,12 +68,16 @@ desktop shell. Mallowen goes the other way:
 - Default project, density, date and time formats
 - Light and dark modes with five carefully tuned color themes
 - SQLite persistence with an append-only operation log
+- Self-hosted sync: optional connection to your own relay with incremental op sync, snapshot acceleration, offline conflict retention and manual snapshot rebuilds
+- End-to-end encryption: ops, attachments and snapshots are encrypted on the client, with pairing key delivery and key rotation
+- Device pairing: 8-character code or QR code, 6-digit security check, plus a device list with rename and revoke
+- Selectable completion sound presets and a simple app icon
 
 ### Platforms
 
 | Platform | Status |
 | --- | --- |
-| macOS | Alpha, usable |
+| macOS | Beta, usable |
 | Android | Planned |
 | Windows / Linux | Unverified |
 
@@ -123,8 +129,8 @@ go tool mygo native check internal/reminders/localnotify
 
 - Database: `~/Library/Application Support/Mallowen Dev/mallowen.db` (development build)
 - Images: `blobs/` beside it
-- The current version makes no network requests and has no telemetry
-- Cloud sync will be an optional, self-hosted service
+- The app makes no network requests by default and has no telemetry
+- With sync enabled it connects only to the self-hosted relay you configure; ops, attachments and snapshots support end-to-end encryption, with keys stored in the OS keychain
 
 ## Design preview
 
@@ -136,8 +142,8 @@ go tool mygo native check internal/reminders/localnotify
 - [x] macOS projects and nested todos
 - [x] Rich-text comments and images
 - [x] Local reminders and system notifications
-- [ ] Search, quick add, undo
-- [ ] Self-hosted sync service
+- [x] Search, quick add, undo
+- [x] Self-hosted sync service (with end-to-end encryption and device pairing)
 - [ ] MCP and AI assistance
 - [ ] Android client
 
