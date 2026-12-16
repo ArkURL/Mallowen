@@ -118,7 +118,6 @@ go tool mygo native check internal/reminders/localnotify
 | `internal/reminders` | Reminder sync, in-app fallback, native interface |
 | `internal/reminders/localnotify` | Swift / UserNotifications native module |
 | `docs/adr` | Architecture decision records |
-| `reference/OpenTodo` | Read-only reference, never committed or copied |
 
 ## Data and privacy
 
@@ -167,5 +166,4 @@ go vet ./...
 
 - [mygo](https://github.com/egoist/mygo) — native GPU UI and app framework for Go
 - [onevra](https://github.com/oneo-me/onevra) — desktop component library built on mygo
-- [OpenTodo](https://github.com/OpenTodoApp/OpenTodo) — product and sync reference (AGPL-3.0; read-only, no code copied)
 - [Lucide](https://lucide.dev) — icons used by onevra

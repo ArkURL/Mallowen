@@ -117,7 +117,6 @@ go tool mygo native check internal/reminders/localnotify
 | `internal/reminders` | 提醒同步、应用内 fallback、原生接口 |
 | `internal/reminders/localnotify` | Swift / UserNotifications 原生模块 |
 | `docs/adr` | 架构决策记录 |
-| `reference/OpenTodo` | 只读参考，不提交、不复制代码 |
 
 ## 数据与隐私
 
@@ -166,5 +165,4 @@ go vet ./...
 
 - [mygo](https://github.com/egoist/mygo) — Go 原生 GPU UI 与桌面/移动应用框架
 - [onevra](https://github.com/oneo-me/onevra) — 基于 mygo 的桌面组件库
-- [OpenTodo](https://github.com/OpenTodoApp/OpenTodo) — 产品与同步思路参考（AGPL-3.0，仅阅读，不复制代码）
 - [Lucide](https://lucide.dev) — onevra 使用的图标集

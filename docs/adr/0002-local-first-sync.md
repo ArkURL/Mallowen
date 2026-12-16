@@ -4,7 +4,7 @@ Status: accepted (2026-12-03)
 
 ## Context
 
-Mallowen must work offline on multiple devices, sync nested todos, comments, attachments and reminders, and stay understandable enough to debug. OpenTodo demonstrates an operation-log design with hybrid logical clocks and field-level last-writer-wins; we use it as behavior reference only (AGPL, no code copying).
+Mallowen must work offline on multiple devices, sync nested todos, comments, attachments and reminders, and stay understandable enough to debug. We chose an operation-log design with hybrid logical clocks and field-level last-writer-wins.
 
 ## Decision
 

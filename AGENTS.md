@@ -16,7 +16,7 @@ Mallowen is a local-first macOS Todo app written in Go. The UI is drawn natively
 
 ## Commands
 
-Always run `go`, `python`, and other commands that use user-level caches/tools with the real user home as `HOME` (not an agent/session directory), so dependencies and tools stay in the standard user cache instead of being downloaded again into another directory.
+Always run `go`, `python`, and other commands that use user-level caches/tools with the real user home as `HOME` (not an agent/session directory), so dependencies and tools stay in the standard user cache instead of being downloaded again into another directory. If `AGENTS.local.md` exists in the repo root, read it for machine-specific setup; it is git-excluded.
 
 ```sh
 go tool mygo dev                                         # run dev app (downloads deps, builds Swift native module)
@@ -98,7 +98,7 @@ Note: ADR-001 describes a future `internal/ui/kit*` split; current code imports 
 - **Relay in-memory state**: rate limiters and blob GC last-run time are process-local; single-instance assumption.
 - **Schema migrations**: local store also uses `PRAGMA user_version` with an append-only `migrations` slice in `store.go`; migration 1 holds the historical `PRAGMA table_info` column checks and is idempotent for fresh databases.
 - **Shared protocol module**: `protocol/` has its own `go.mod` and is wired into the root module with `replace github.com/arkurl/mallowen-protocol => ./protocol`. It only depends on the standard library and holds wire structs/constants. Relay runtime imports `protocol` directly (not `internal/syncer`); Dockerfile copies `protocol/` before `go mod download`. Root `go test ./...` does not include nested modules, so run `(cd protocol && go test ./...)` separately.
-- **Reference code**: `reference/OpenTodo` is read-only reference (AGPL, no code copying), gitignored and excluded from Docker.
+- **Reference material**: `reference/` is read-only reference material (gitignored and excluded from Docker). Never copy code from it into this repository.
 - **Don't commit**: `dist/`, `.mygo/`, `reference/`, the root `mallowen` binary.
 - **Commit style**: Conventional Commits (`feat:`, `fix:`) with `-` bullet body.
 

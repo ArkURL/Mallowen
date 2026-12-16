@@ -67,7 +67,7 @@ GIT_TERMINAL_PROMPT=0 \
 | cmd/mallowen-sync/main.go | relay CLI 标志（`-backup`、`-restore`、`-backup-dir`、`-blob-quota` 等） |
 | deploy/、Dockerfile、docker-compose.yml | 部署物 |
 | docs/adr/ | 架构决策（0002 local-first sync，0004 pairing） |
-| reference/ | 只读参考项目，被 gitignore 和 .dockerignore 排除，不要修改 |
+| reference/ | 只读参考目录，被 gitignore 和 .dockerignore 排除，不要修改，也不要复制其中代码 |
 
 ## 4. 同步系统现状（最重要）
 
