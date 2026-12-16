@@ -16,7 +16,7 @@ Mallowen is a local-first macOS Todo app written in Go. The UI is drawn natively
 
 ## Commands
 
-Always prefix `go`, `python`, and other commands that use user-level caches/tools with `HOME=/Users/liaoyongkun` (for example `HOME=/Users/liaoyongkun go test ./...`), so dependencies and tools do not land in the agent's session directories.
+Always run `go`, `python`, and other commands that use user-level caches/tools with the real user home as `HOME` (not an agent/session directory), so dependencies and tools stay in the standard user cache instead of being downloaded again into another directory.
 
 ```sh
 go tool mygo dev                                         # run dev app (downloads deps, builds Swift native module)

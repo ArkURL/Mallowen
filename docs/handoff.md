@@ -18,8 +18,10 @@ Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo
 环境是 macOS + Go 1.27.3。本机经常需要显式给模块缓存：
 
 ```sh
-export GOMODCACHE=/Users/liaoyongkun/go/pkg/mod
+export GOMODCACHE="$HOME/go/pkg/mod"
 ```
+
+（运行命令时确保 `HOME` 指向真实用户目录，避免依赖被重复下载到 agent/session 目录。）
 
 常用命令：
 
@@ -34,7 +36,7 @@ go build -o /tmp/mallowen-sync ./cmd/mallowen-sync    # 构建 relay
 推送（本机需要 gh 凭据）：
 
 ```sh
-HOME=/Users/liaoyongkun GIT_TERMINAL_PROMPT=0 \
+GIT_TERMINAL_PROMPT=0 \
   git -c credential.helper='!gh auth git-credential' push origin main
 ```
 
