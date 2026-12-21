@@ -303,6 +303,18 @@ func (s *Store) UpdateProject(ctx context.Context, id, field, value string) erro
 	return err
 }
 
+// SetProjectArchived sets or clears a project's archive timestamp. A
+// non-zero value archives the project; zero restores it.
+func (s *Store) SetProjectArchived(ctx context.Context, id string, archivedAt int64) error {
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE project SET archived_at = ?, updated_at = ? WHERE id = ?",
+		Args: []any{archivedAt, time.Now().UnixMicro(), id},
+	}}
+	stmts = append(stmts, s.record("project", id, "archived_at", archivedAt)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
 // SetProjectRanks gives the projects ranks in the order of ids, so the
 // sidebar shows them in that order.
 func (s *Store) SetProjectRanks(ctx context.Context, ids []string) error {

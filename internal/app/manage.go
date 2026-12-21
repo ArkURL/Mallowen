@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"errors"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/arkurl/Mallowen/internal/domain"
 )
@@ -87,6 +89,51 @@ func (a *App) DeleteProject(ctx context.Context, id string) error {
 	return a.Reload(ctx)
 }
 
+// ArchiveProject hides a project from the active lists without deleting it.
+func (a *App) ArchiveProject(ctx context.Context, id string) error {
+	p := a.Project(id)
+	if p == nil {
+		return errors.New("unknown project")
+	}
+	if isInboxName(p.Name) {
+		return errors.New("the Inbox cannot be archived")
+	}
+	if err := a.store.SetProjectArchived(ctx, id, time.Now().UnixMicro()); err != nil {
+		return err
+	}
+	if a.View == ViewProject && a.SelectedProject == id {
+		a.View = ViewInbox
+		a.SelectedProject = a.inboxID()
+		a.SelectedTodo = ""
+	}
+	a.Status = ""
+	return a.Reload(ctx)
+}
+
+// UnarchiveProject puts an archived project back in the active lists.
+func (a *App) UnarchiveProject(ctx context.Context, id string) error {
+	if a.Project(id) == nil {
+		return errors.New("unknown project")
+	}
+	if err := a.store.SetProjectArchived(ctx, id, 0); err != nil {
+		return err
+	}
+	a.Status = ""
+	return a.Reload(ctx)
+}
+
+// ArchivedProjects returns archived projects, most recently archived first.
+func (a *App) ArchivedProjects() []domain.Project {
+	out := make([]domain.Project, 0)
+	for _, p := range a.Projects {
+		if p.ArchivedAt != 0 {
+			out = append(out, p)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].ArchivedAt > out[j].ArchivedAt })
+	return out
+}
+
 // ProjectColor returns the color chosen for a project as "#rrggbb" or
 // "#rrggbbaa", or "" when it uses the automatic color.
 func (a *App) ProjectColor(id string) string {
@@ -125,11 +172,16 @@ func (a *App) SetProjectColor(ctx context.Context, id, color string) error {
 // as a list's Reorder reports a drop. The Inbox stays last and hidden.
 func (a *App) ReorderProjects(ctx context.Context, rows []int, to int) error {
 	visible := make([]domain.Project, 0, len(a.Projects))
+	archived := make([]domain.Project, 0)
 	var inbox *domain.Project
 	for i := range a.Projects {
 		p := a.Projects[i]
 		if isInboxName(p.Name) {
 			inbox = &p
+			continue
+		}
+		if p.ArchivedAt != 0 {
+			archived = append(archived, p)
 			continue
 		}
 		visible = append(visible, p)
@@ -173,6 +225,9 @@ func (a *App) ReorderProjects(ctx context.Context, rows []int, to int) error {
 	for _, p := range ordered {
 		ids = append(ids, p.ID)
 	}
+	for _, p := range archived {
+		ids = append(ids, p.ID)
+	}
 	if inbox != nil {
 		ids = append(ids, inbox.ID)
 	}
@@ -190,11 +245,16 @@ func (a *App) MoveProject(ctx context.Context, id string, delta int) error {
 		return nil
 	}
 	visible := make([]domain.Project, 0, len(a.Projects))
+	archived := make([]domain.Project, 0)
 	var inbox *domain.Project
 	for i := range a.Projects {
 		p := a.Projects[i]
 		if isInboxName(p.Name) {
 			inbox = &p
+			continue
+		}
+		if p.ArchivedAt != 0 {
+			archived = append(archived, p)
 			continue
 		}
 		visible = append(visible, p)
@@ -216,6 +276,9 @@ func (a *App) MoveProject(ctx context.Context, id string, delta int) error {
 	visible[idx], visible[target] = visible[target], visible[idx]
 	order := make([]string, 0, len(a.Projects))
 	for _, p := range visible {
+		order = append(order, p.ID)
+	}
+	for _, p := range archived {
 		order = append(order, p.ID)
 	}
 	if inbox != nil {

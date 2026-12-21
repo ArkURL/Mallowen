@@ -43,10 +43,34 @@ func defaultDue(t time.Time) time.Time {
 	return time.Date(y, m, d, 8, 0, 0, 0, t.Location())
 }
 
+// defaultTodayDue returns the due time for a task added to Today: one hour
+// from now, capped at the end of the day so it stays in Today and does not
+// show as overdue right after creation.
+func defaultTodayDue(now time.Time) time.Time {
+	due := now.Add(time.Hour)
+	if eod := endOfDay(now); due.After(eod) {
+		return eod
+	}
+	return due
+}
+
+// projectArchived reports whether the project with id is archived.
+func (a *App) projectArchived(id string) bool {
+	for i := range a.Projects {
+		if a.Projects[i].ID == id {
+			return a.Projects[i].ArchivedAt != 0
+		}
+	}
+	return false
+}
+
 // visible reports whether a todo belongs to the view, including completed
 // todos only when the settings ask for them.
 func (a *App) visible(t domain.Todo, now time.Time) bool {
 	if t.DeletedAt != 0 {
+		return false
+	}
+	if a.projectArchived(t.ProjectID) && !(a.View == ViewProject && a.SelectedProject == t.ProjectID) {
 		return false
 	}
 	if t.Status != 0 && !a.Settings.ShowCompleted && a.View != ViewCompleted {
@@ -82,6 +106,9 @@ func (a *App) applySearch(ctx context.Context) error {
 	}
 	out := make([]domain.Todo, 0, len(results))
 	for _, t := range results {
+		if a.projectArchived(t.ProjectID) {
+			continue
+		}
 		if t.Status != 0 && !a.Settings.ShowCompleted {
 			continue
 		}
@@ -190,6 +217,9 @@ func (a *App) Count(view ViewMode) int {
 	n := 0
 	for _, t := range a.AllTodos {
 		if t.DeletedAt != 0 {
+			continue
+		}
+		if a.projectArchived(t.ProjectID) {
 			continue
 		}
 		if view == ViewCompleted {

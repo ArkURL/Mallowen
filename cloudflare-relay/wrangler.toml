@@ -1,0 +1,23 @@
+name = "mallowen-sync"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mallowen-sync"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "BLOBS"
+bucket_name = "mallowen-sync-blobs"
+
+[vars]
+MAX_BLOB = "26214400"
+BLOB_QUOTA = "5368709120"
+MAX_SNAPSHOT = "67108864"
+# Optional: set to enable scheduled D1 NDJSON exports under this R2 prefix.
+BACKUP_PREFIX = ""
+
+[triggers]
+crons = ["17 * * * *"]

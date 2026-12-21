@@ -7,6 +7,7 @@
 相关文档：
 
 - [同步服务器运维与参数](sync-server.md)
+- [Cloudflare relay 设计文档](cloudflare-relay.md)
 - [v1 同步协议契约](sync-server-v1.md)
 - [ADR-002：本地优先的 op-log 同步](adr/0002-local-first-sync.md)
 - [ADR-004：无账号的设备配对与同步](adr/0004-device-pairing-sync.md)

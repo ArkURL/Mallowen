@@ -179,6 +179,9 @@ func (u *uiApp) activityView(c *ui.Context) {
 			names := []string{u.t("app.all_projects")}
 			ids := []string{""}
 			for _, p := range u.app.Projects {
+				if p.ArchivedAt != 0 {
+					continue
+				}
 				names = append(names, u.projectLabel(p))
 				ids = append(ids, p.ID)
 			}

@@ -149,6 +149,7 @@ go tool mygo native check internal/reminders/localnotify
 ## 同步文档
 
 - [同步设置与服务器部署指南（中英双语）](docs/sync-guide.md)
+- [Cloudflare relay 设计文档](docs/cloudflare-relay.md)
 - [同步服务器运维与参数](docs/sync-server.md)
 - [v1 同步协议契约](docs/sync-server-v1.md)
 

@@ -139,9 +139,14 @@ type uiApp struct {
 	completingID      string
 	completingAt      time.Time
 	completeGen       int
+	archivingProject  string
+	archivingAt       time.Time
+	archiveGen        int
 	focusNewProject   bool
 	focusTag          bool
 	focusSubtask      bool
+	titleEditing      bool
+	focusTitle        bool
 	recordingShortcut string
 	shortcutPending   string
 	spotlight         searchState
@@ -228,7 +233,13 @@ func defaultDue(day time.Time) time.Time {
 }
 
 func defaultDueToday() time.Time {
-	return defaultDue(time.Now())
+	now := time.Now()
+	due := now.Add(time.Hour)
+	eod := time.Date(now.Year(), now.Month(), now.Day(), 23, 59, 59, 0, now.Location())
+	if due.After(eod) {
+		return eod
+	}
+	return due
 }
 
 // allDayDue recognizes date-only due values: 08:00 is the current default,
@@ -408,6 +419,8 @@ func (u *uiApp) syncDrafts() {
 	u.focusNewProject = false
 	u.focusTag = false
 	u.focusSubtask = false
+	u.titleEditing = false
+	u.focusTitle = false
 	u.cancelCommentEdit()
 	u.commentFollow = false
 	u.commentsScroll.X = 0
@@ -487,7 +500,7 @@ func (u *uiApp) insertImage(doc *richtext.Document, data []byte, name string) bo
 	doc.InsertAttachment(&richtext.Attachment{
 		Image: bm, Name: name, URL: attachmentPrefix + a.ID, Width: width, Height: height,
 	})
-	u.app.Status = "status.image_added"
+	u.app.Status = ""
 	return true
 }
 
@@ -581,6 +594,86 @@ func (u *uiApp) addProject() {
 	u.newProject = ""
 	u.newProjectOpen = false
 	u.draftFor = ""
+}
+
+// archiveProject hides a project from the active lists and clears any view
+// state tied to it.
+func (u *uiApp) archiveProject(id string) {
+	if err := u.app.ArchiveProject(context.Background(), id); err != nil {
+		u.fail(err)
+		return
+	}
+	u.search = ""
+	u.draftFor = ""
+	u.upcomingDay = 0
+	u.app.QuickDue = time.Time{}
+	u.refreshManage()
+}
+
+// archiveProgress is how far the archive fade has run, from 0 to 1.
+func archiveProgress(at time.Time) float32 {
+	p := float32(time.Since(at)) / float32(archiveDuration)
+	if p < 0 {
+		return 0
+	}
+	if p > 1 {
+		return 1
+	}
+	return p
+}
+
+// startArchiveProject fades the project row out before hiding the project.
+// The sound plays at once; headless tests commit without a window.
+func (u *uiApp) startArchiveProject(id string) {
+	p := u.app.Project(id)
+	if p == nil || isInboxProjectName(p.Name) {
+		return
+	}
+	if u.archivingProject == id {
+		return
+	}
+	u.playSound(u.completeSoundPath())
+	if u.win == nil && u.manageWin == nil {
+		u.archiveProject(id)
+		return
+	}
+	gen := u.archiveGen + 1
+	u.archiveGen = gen
+	u.archivingProject = id
+	u.archivingAt = time.Now()
+	const steps = 10
+	for i := 1; i <= steps; i++ {
+		i := i
+		time.AfterFunc(archiveDuration*time.Duration(i)/steps, func() {
+			tick := func() {
+				if u.archiveGen != gen {
+					return
+				}
+				if i == steps {
+					u.archivingProject = ""
+					u.archiveProject(id)
+				}
+			}
+			if u.win != nil {
+				u.win.Update(tick)
+				if u.manageWin != nil {
+					u.manageWin.Invalidate()
+				}
+			} else if u.manageWin != nil {
+				u.manageWin.Update(tick)
+			}
+		})
+	}
+}
+
+// unarchiveProject puts an archived project back in the active lists.
+func (u *uiApp) unarchiveProject(id string) {
+	if err := u.app.UnarchiveProject(context.Background(), id); err != nil {
+		u.fail(err)
+		return
+	}
+	u.playSound(soundUndo)
+	u.refreshManage()
 }
 
 func (u *uiApp) addRootTodo() {
@@ -1201,7 +1294,7 @@ func (u *uiApp) left(c *ui.Context) {
 		}
 		visible := make([]domain.Project, 0, len(u.app.Projects))
 		for _, p := range u.app.Projects {
-			if !isInboxProjectName(p.Name) {
+			if !isInboxProjectName(p.Name) && p.ArchivedAt == 0 {
 				visible = append(visible, p)
 			}
 		}
@@ -1228,8 +1321,12 @@ func (u *uiApp) left(c *ui.Context) {
 			}
 			p := visible[i]
 			active := p.ID == u.app.SelectedProject && u.app.View == app.ViewProject
+			archiving := p.ID == u.archivingProject
 			item := ui.Row(c).AlignSelf(ui.Stretch).Height(28).Padding(0, 8).Gap(9).Radius(7)
-			if active {
+			if archiving {
+				item.Opacity(1 - 0.75*archiveProgress(u.archivingAt))
+				item.Background(c.Theme().Accent.Alpha(0.12))
+			} else if active {
 				item.Background(c.Theme().Accent.Alpha(0.10))
 			}
 			item.Children(func() {
@@ -1247,6 +1344,9 @@ func (u *uiApp) left(c *ui.Context) {
 				}
 			})
 			item.OnClick(func() {
+				if u.archivingProject == p.ID {
+					return
+				}
 				if err := u.app.SelectProject(context.Background(), p.ID); err != nil {
 					u.fail(err)
 				}
@@ -1254,6 +1354,11 @@ func (u *uiApp) left(c *ui.Context) {
 				u.draftFor = ""
 				u.upcomingDay = 0
 				u.app.QuickDue = time.Time{}
+			})
+			item.PopoverMenu(func(m *ui.Menu) {
+				if menuEntry(m, "archive", u.t("app.archive_project"), lucide.Archive).Chosen() {
+					u.startArchiveProject(p.ID)
+				}
 			})
 		}).Grow(1).Shrink(1)
 
@@ -1313,6 +1418,11 @@ func (u *uiApp) viewSub() string {
 		return u.t("app.inbox_sub")
 	case app.ViewSearch:
 		return u.tf("app.search_count", u.app.SearchResults())
+	case app.ViewProject:
+		if p := u.app.Project(u.app.SelectedProject); p != nil && p.ArchivedAt != 0 {
+			return u.t("app.archived")
+		}
+		return ""
 	default:
 		return ""
 	}
@@ -1428,6 +1538,9 @@ func (u *uiApp) completedBody(c *ui.Context) {
 		names := []string{u.t("app.all_projects")}
 		ids := []string{""}
 		for _, p := range u.app.Projects {
+			if p.ArchivedAt != 0 {
+				continue
+			}
 			names = append(names, u.projectLabel(p))
 			ids = append(ids, p.ID)
 		}
@@ -1671,6 +1784,7 @@ func (u *uiApp) content(c *ui.Context) {
 					u.focusQuickAdd = false
 				}
 				in.OnSubmit(u.addRootTodo)
+				in.OnShortcut(shortcutMod(), ui.KeyEnter, u.addRootTodo)
 				ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
 			})
 		}
@@ -1743,20 +1857,22 @@ func (u *uiApp) content(c *ui.Context) {
 // searchState is the ⌘K palette: what is typed, the results and the row
 // chosen.
 type searchState struct {
-	open    bool
-	query   string
-	sel     int
-	results []domain.Todo
-	list    ui.ListState
-	dirty   bool
-	move    bool
-	focus   bool
+	open        bool
+	query       string
+	projectOnly bool
+	sel         int
+	results     []domain.Todo
+	list        ui.ListState
+	dirty       bool
+	move        bool
+	focus       bool
 }
 
 // openSearchPalette shows the search over every unfinished todo.
 func (u *uiApp) openSearchPalette() {
 	u.spotlight.open = true
 	u.spotlight.query = ""
+	u.spotlight.projectOnly = false
 	u.spotlight.sel = 0
 	u.spotlight.dirty = true
 	u.spotlight.move = true
@@ -1830,6 +1946,15 @@ func (u *uiApp) searchPalette(c *ui.Context) {
 			ui.Text(c, u.t("app.search_open")).FontSize(9.5).TextColor(th.TextMuted)
 			u.kbd(c, "esc")
 			ui.Text(c, u.t("app.search_close")).FontSize(9.5).TextColor(th.TextMuted)
+			ui.Spacer(c)
+			scope := 1
+			if u.spotlight.projectOnly {
+				scope = 0
+			}
+			if ui.Segmented(c, &scope, u.t("app.search_scope_project"), u.t("app.search_scope_all")).Changed() {
+				u.spotlight.projectOnly = scope == 0
+				u.spotlight.dirty = true
+			}
 		})
 	})
 }
@@ -1844,8 +1969,16 @@ func (u *uiApp) searchTodos(query string) []domain.Todo {
 		score int
 	}
 	kept := make([]ranked, 0, len(u.app.AllTodos))
+	scopeProject := u.app.SelectedProject
 	for _, t := range u.app.AllTodos {
 		if t.DeletedAt != 0 || t.Status != 0 {
+			continue
+		}
+		if u.spotlight.projectOnly {
+			if t.ProjectID != scopeProject {
+				continue
+			}
+		} else if p := u.app.Project(t.ProjectID); p != nil && p.ArchivedAt != 0 {
 			continue
 		}
 		title := strings.ToLower(t.Title)
@@ -1973,6 +2106,13 @@ func (u *uiApp) searchKey(k ui.TextKey) bool {
 		u.spotlight.sel = max(0, u.spotlight.sel-8)
 		u.spotlight.move = true
 		return true
+	case ui.KeyTab:
+		if k.Mods == 0 || k.Mods == ui.Shift {
+			u.spotlight.projectOnly = !u.spotlight.projectOnly
+			u.spotlight.dirty = true
+			return true
+		}
+		return false
 	case ui.KeyEscape:
 		u.spotlight.open = false
 		return true
@@ -2146,13 +2286,14 @@ func (u *uiApp) goForward(ctx context.Context) {
 
 const (
 	completeDuration = 170 * time.Millisecond
+	archiveDuration  = 180 * time.Millisecond
 	soundUndo        = "/System/Library/Sounds/Pop.aiff"
 )
 
 // playSound plays a short system sound when the app window is shown and
 // sounds are on; previews and tests stay quiet.
 func (u *uiApp) playSound(path string) {
-	if (u.win == nil && u.settingsWin == nil) || !u.app.Settings.Sound {
+	if (u.win == nil && u.settingsWin == nil && u.manageWin == nil) || !u.app.Settings.Sound {
 		return
 	}
 	go func() {
@@ -2495,6 +2636,9 @@ func (u *uiApp) projectLabel(p domain.Project) string {
 func (u *uiApp) projectSubmenu(c *ui.Context, m *ui.Menu, t domain.Todo) {
 	m.Submenu(u.t("app.move_to_project"), func(sub *ui.Menu) {
 		for _, p := range u.app.Projects {
+			if p.ArchivedAt != 0 && p.ID != t.ProjectID {
+				continue
+			}
 			p := p
 			label := u.projectLabel(p)
 			if sub.Item(label).ID("move-" + p.ID).Radio(t.ProjectID == p.ID).Chosen() {
@@ -2694,7 +2838,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 			if title == "" {
 				title = "—"
 			}
-			text := ui.Text(c, title).FontSize(12.8)
+			text := ui.Text(c, title).FontSize(12.8).MaxLines(2).Ellipsis("…")
 			if visualDone {
 				text.TextColor(c.Theme().TextMuted)
 			}
@@ -2861,16 +3005,46 @@ func (u *uiApp) detail(c *ui.Context) {
 		ui.Scroll(c).Grow(1).TrackScroll(&u.commentsScroll).Padding(0, 12, 0, 0).Children(func() {
 			ui.Column(c).Gap(12).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
-					title := ui.TextInputBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1)
-					if title.Changed() {
-						u.scheduleTitleSave(t.ID, u.draftTitle)
-					}
-					title.OnSubmit(func() {
-						if u.titleTimer != nil {
-							u.titleTimer.Stop()
+					if u.titleEditing {
+						title := ui.TextAreaBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1).MinHeight(0)
+						if u.focusTitle {
+							title.AutoFocus()
+							u.focusTitle = false
 						}
-						u.saveTitleNow(t.ID, u.draftTitle)
-					})
+						if title.Changed() {
+							u.scheduleTitleSave(t.ID, u.draftTitle)
+						}
+						saveTitle := func() {
+							if u.titleTimer != nil {
+								u.titleTimer.Stop()
+							}
+							u.saveTitleNow(t.ID, u.draftTitle)
+							u.titleEditing = false
+						}
+						title.OnTextKey(func(k ui.TextKey) bool {
+							if k.Key == ui.KeyEscape {
+								u.titleEditing = false
+								u.draftTitle = t.Title
+								return true
+							}
+							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == shortcutMod()) {
+								saveTitle()
+								return true
+							}
+							return false
+						})
+						title.OnShortcut(shortcutMod(), ui.KeyEnter, saveTitle)
+					} else {
+						title := ui.Text(c, t.Title).FontSize(19).Bold().Grow(1).MaxLines(2).Ellipsis("…").Cursor(ui.CursorPointer)
+						if title.Truncated() {
+							title.Tooltip(t.Title)
+						}
+						if title.Clicked() {
+							u.titleEditing = true
+							u.focusTitle = true
+							u.draftTitle = t.Title
+						}
+					}
 				})
 
 				ui.Row(c).Gap(5).AlignSelf(ui.Stretch).Children(func() {
@@ -2932,13 +3106,19 @@ func (u *uiApp) detail(c *ui.Context) {
 					})
 				}
 
-				if len(u.app.Projects) > 1 {
+				projects := make([]domain.Project, 0, len(u.app.Projects))
+				for _, p := range u.app.Projects {
+					if p.ArchivedAt == 0 || p.ID == t.ProjectID {
+						projects = append(projects, p)
+					}
+				}
+				if len(projects) > 1 {
 					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
 						components.Icon(c, lucide.Folder).Size(13, 13).TextColor(c.Theme().TextMuted)
-						names := make([]string, 0, len(u.app.Projects))
-						ids := make([]string, 0, len(u.app.Projects))
+						names := make([]string, 0, len(projects))
+						ids := make([]string, 0, len(projects))
 						selected := ""
-						for _, p := range u.app.Projects {
+						for _, p := range projects {
 							label := u.projectLabel(p)
 							names = append(names, label)
 							ids = append(ids, p.ID)
@@ -3131,7 +3311,9 @@ func (u *uiApp) detail(c *ui.Context) {
 					ui.Text(c, fmt.Sprint(len(u.app.Comments))).FontSize(9.5).TextColor(c.Theme().TextMuted)
 				})
 				if len(u.app.Comments) == 0 {
-					ui.Text(c, u.t("app.no_comments")).FontSize(11).TextColor(c.Theme().TextMuted)
+					ui.Row(c).AlignSelf(ui.Stretch).Height(28).Center().Children(func() {
+						components.Icon(c, lucide.Inbox).Size(18, 18).TextColor(c.Theme().TextMuted.Alpha(0.6))
+					})
 				}
 				for _, cm := range u.app.Comments {
 					editing := u.commentEditID == cm.ID
@@ -3188,9 +3370,6 @@ func (u *uiApp) detail(c *ui.Context) {
 							markdown.View(c, blockImages(cm.BodyMD), &u.md)
 						}
 					})
-				}
-				if s := u.statusText(); s != "" {
-					ui.Text(c, s).FontSize(10.5).TextColor(c.Theme().TextMuted)
 				}
 			})
 		})

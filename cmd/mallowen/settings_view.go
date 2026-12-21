@@ -269,7 +269,7 @@ func (u *uiApp) settingsGeneral(c *ui.Context) {
 		names := []string{u.t("settings.none")}
 		ids := []string{""}
 		for _, p := range u.app.Projects {
-			if p.Name == "Inbox" || p.Name == "收件箱" {
+			if p.Name == "Inbox" || p.Name == "收件箱" || p.ArchivedAt != 0 {
 				continue
 			}
 			names = append(names, p.Name)

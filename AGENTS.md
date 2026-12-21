@@ -11,6 +11,7 @@ Mallowen is a local-first macOS Todo app written in Go. The UI is drawn natively
 - Shared wire protocol module: `protocol/` (`github.com/arkurl/mallowen-protocol`, local `replace` from root `go.mod`)
 - Wire contract: `docs/sync-server-v1.md` (update it when changing the protocol)
 - Relay operations: `docs/sync-server.md`
+- Cloudflare relay (Workers + D1 + R2, TypeScript, implemented; deployment README pending): `cloudflare-relay/`, design in `docs/cloudflare-relay.md`
 - Architecture decisions: `docs/adr/` (0001 native UI, 0002 local-first op-log sync, 0003 rich-text comments, 0004 device pairing)
 - `docs/handoff.md` has a detailed code map, sync internals, and test helpers.
 
@@ -30,6 +31,9 @@ go tool mygo native check internal/reminders/localnotify # check native Swift mo
 go build ./...
 go tool mygo build -platform darwin/arm64 -skip-dmg      # build app to dist/darwin-arm64/Mallowen.app
 go build -o /tmp/mallowen-sync ./cmd/mallowen-sync       # build relay
+(cd cloudflare-relay && npm run typecheck)              # Cloudflare relay typecheck
+(cd cloudflare-relay && npm test)                       # Cloudflare relay Vitest
+cloudflare-relay/scripts/local-integration.sh          # wrangler dev + Go client integration test
 ```
 
 Go 1.27.3+, macOS 13+ required. Many `cmd/mallowen` files carry `//go:build darwin || windows || linux`.
@@ -78,6 +82,8 @@ Server side (`internal/relay`): HTTP handlers in `server.go`, store in `store.go
 
 Pairing (ADR-004): trusted device creates 8-char 5-minute code (stored hashed); joining device claims it; both compute a 6-digit SAS via HKDF-SHA256 over the code and sorted public keys; initiator confirms; joiner completes with a claim token to get a device bearer token. The relay validates non-empty X25519 public keys, requires a bounded key envelope on confirm when the claimer has a public key, keeps one active pairing per initiator, validates code format and device metadata, prunes expired pairing rows, and redacts pairing codes/ids from access logs. Tokens live only in the OS keychain (`mygo.Secrets`); server stores SHA-256 hashes. 401/403 clears the token and shows "sync invalid · re-pair".
 
+Cloudflare relay (`cloudflare-relay/`): a TypeScript Worker implementing the same v1 wire contract on Cloudflare Workers + D1 (`DB`) + R2 (`BLOBS`), with D1 migration `migrations/0001_init.sql` (workspace/device/op/blob/blob_ref/snapshot/pairing/rate_limit, hex TEXT hashes), handlers in `src/` (`index.ts` router, `ops.ts`, `snapshot.ts`, `blobs.ts`, `pairings.ts`, `devices.ts`, `key.ts`, `auth.ts`, `ratelimit.ts` fixed-window D1 limits, `scheduled.ts` cron prune/optional backup, `metrics.ts`), `wrangler.toml`, and offline bootstrap `scripts/add-device.mjs`. Design decisions and API mapping are in `docs/cloudflare-relay.md`. Status: `npm run typecheck`, Vitest tests (`tests/`, 66 cases), and local `wrangler dev` + Go client integration (`scripts/local-integration.sh`) pass; deployment README and commit still pending. Client code stays unchanged (base URL pointing at the Worker).
+
 UI sync plumbing lives in `cmd/mallowen/sync_settings.go` (config, scheduling, debounced sync after local writes, retry backoff, sidebar footer), `pairing_settings.go`, and `device_settings.go`.
 
 ### UI
@@ -106,4 +112,5 @@ Note: ADR-001 describes a future `internal/ui/kit*` split; current code imports 
 
 - App tests: `newTestApp(t)` (`internal/app/export_test.go`); sync convergence/compaction/blob tests in `internal/app/sync_e2e_test.go`, `snapshot_test.go`, `inbox_sync_test.go`, `sync_blob_retain_test.go`; E2EE tests in `internal/app/e2ee_test.go`, `internal/e2ee/e2ee_test.go`, `internal/relay/key_test.go`, `cmd/mallowen/sync_keys_test.go`.
 - Relay helpers: `newTestRelay(t, maxBlob)` (`internal/relay/server_test.go`) and variants in `cmd/mallowen/sync_settings_test.go`.
+- Cloudflare relay tests: `cloudflare-relay/` uses Vitest with `@cloudflare/vitest-plugin` (vitest ^4.1.0). Tests live in `cloudflare-relay/tests/` (`npm test`, 66 cases); `cloudflare-relay/scripts/local-integration.sh` runs the Go integration test (`internal/app/cloudflare_integration_test.go`, env-gated) against local `wrangler dev`.
 - UI tests use mygo headless testers: `newTestUI(t)` (`cmd/mallowen/ui_test.go`), `previewUI(t)` + `ui.NewTester(...)` for rendering; keychain tests use `memorySecrets` (`cmd/mallowen/sync_test_helpers_test.go`).

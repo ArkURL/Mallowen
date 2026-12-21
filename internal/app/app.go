@@ -429,7 +429,7 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	var due int64
 	switch a.View {
 	case ViewToday:
-		due = defaultDue(now).UnixMicro()
+		due = defaultTodayDue(now).UnixMicro()
 	case ViewUpcoming:
 		if !a.QuickDue.IsZero() {
 			due = a.QuickDue.UnixMicro()
@@ -445,7 +445,7 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 	if parentID == "" {
 		a.SelectedTodo = t.ID
 	}
-	a.Status = "status.todo_added"
+	a.Status = ""
 	if err := a.Reload(ctx); err != nil {
 		return "", err
 	}
@@ -507,7 +507,7 @@ func (a *App) AddComment(ctx context.Context, todoID, body string) error {
 	if _, err := a.store.AddComment(ctx, todoID, body); err != nil {
 		return err
 	}
-	a.Status = "status.comment_added"
+	a.Status = ""
 	return a.Reload(ctx)
 }
 

@@ -68,8 +68,11 @@ func (u *uiApp) manageView(c *ui.Context) {
 			mark.Children(func() { components.Icon(c, lucide.FolderCog).Size(15, 15).TextColor(c.Theme().Accent) })
 			ui.Text(c, u.t("app.manage")).FontSize(22).Bold()
 		})
-		tabs := []string{u.t("app.projects"), u.t("app.tags")}
+		tabs := []string{u.t("app.projects"), u.t("app.tags"), u.t("app.archived")}
 		idx := u.manageTab
+		if idx < 0 || idx >= len(tabs) {
+			idx = 0
+		}
 		if ui.Segmented(c, &idx, tabs...).Changed() {
 			u.manageTab = idx
 			u.manageEditing = ""
@@ -77,15 +80,20 @@ func (u *uiApp) manageView(c *ui.Context) {
 			u.manageDraft = ""
 			u.manageEditDraft = ""
 		}
-		u.manageComposer(c)
+		if u.manageTab != 2 {
+			u.manageComposer(c)
+		}
 		card := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Padding(4, 4)
 		card.Children(func() {
 			ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
 				ui.Column(c).Children(func() {
-					if u.manageTab == 0 {
-						u.manageProjects(c)
-					} else {
+					switch u.manageTab {
+					case 1:
 						u.manageTags(c)
+					case 2:
+						u.manageArchived(c)
+					default:
+						u.manageProjects(c)
 					}
 				})
 			})
@@ -128,6 +136,9 @@ func (u *uiApp) manageComposer(c *ui.Context) {
 }
 
 func (u *uiApp) addManaged() {
+	if u.manageTab == 2 {
+		return
+	}
 	name := strings.TrimSpace(u.manageDraft)
 	if name == "" {
 		return
@@ -150,7 +161,7 @@ func (u *uiApp) addManaged() {
 func (u *uiApp) manageProjects(c *ui.Context) {
 	visible := make([]domain.Project, 0, len(u.app.Projects))
 	for _, p := range u.app.Projects {
-		if !isInboxProjectName(p.Name) {
+		if !isInboxProjectName(p.Name) && p.ArchivedAt == 0 {
 			visible = append(visible, p)
 		}
 	}
@@ -173,7 +184,11 @@ func (u *uiApp) manageProjects(c *ui.Context) {
 		}
 		row := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(8, 10).Gap(9).Radius(8)
 		row.Key(key)
-		if row.Hovered() {
+		archiving := p.ID == u.archivingProject
+		if archiving {
+			row.Opacity(1 - 0.75*archiveProgress(u.archivingAt))
+			row.Background(c.Theme().Accent.Alpha(0.12))
+		} else if row.Hovered() {
 			row.Background(c.Theme().Surface)
 		}
 		row.Children(func() {
@@ -196,8 +211,58 @@ func (u *uiApp) manageProjects(c *ui.Context) {
 			if u.iconButton(c, lucide.Pencil, u.t("app.rename")).Clicked() {
 				u.startManageEdit(key, p.Name)
 			}
+			if u.iconButton(c, lucide.Archive, u.t("app.archive_project")).Clicked() {
+				u.startArchiveProject(p.ID)
+			}
 			if u.iconButton(c, lucide.Trash, u.t("app.delete")).Clicked() {
 				u.startManageConfirm(key)
+			}
+		})
+		ui.Divider(c)
+	}
+}
+
+func (u *uiApp) manageArchived(c *ui.Context) {
+	archived := u.app.ArchivedProjects()
+	ui.Row(c).AlignSelf(ui.Stretch).Padding(10, 12).Gap(8).Children(func() {
+		components.Icon(c, lucide.Archive).Size(14, 14).TextColor(c.Theme().TextMuted)
+		ui.Text(c, u.tf("app.archived_count", len(archived))).FontSize(11).Bold().TextColor(c.Theme().TextMuted)
+	})
+	if len(archived) == 0 {
+		ui.Column(c).AlignSelf(ui.Stretch).Center().Gap(8).Padding(36, 10).Children(func() {
+			components.Icon(c, lucide.Archive).Size(24, 24).TextColor(c.Theme().TextMuted.Alpha(0.7))
+			ui.Text(c, u.t("app.archived_empty")).FontSize(11).TextColor(c.Theme().TextMuted)
+		})
+		return
+	}
+	for _, p := range archived {
+		row := ui.Row(c).AlignSelf(ui.Stretch).Height(44).Padding(8, 10).Gap(9).Radius(8)
+		row.Key("archived:" + p.ID)
+		if row.Hovered() {
+			row.Background(c.Theme().Surface)
+		}
+		row.Children(func() {
+			u.projectColorSwatch(c, p.ID, p.Name)
+			ui.Column(c).Grow(1).Gap(1).Children(func() {
+				ui.Text(c, p.Name).FontSize(12.5).SingleLine()
+				ui.Text(c, u.tf("app.task_count", u.app.ProjectCount(p.ID))).FontSize(9.5).TextColor(c.Theme().TextMuted)
+			})
+			if u.iconButton(c, lucide.FolderOpen, u.t("app.open_project")).Clicked() {
+				if err := u.app.SelectProject(context.Background(), p.ID); err != nil {
+					u.fail(err)
+				} else {
+					if u.manageWin != nil {
+						u.manageWin.Close()
+					}
+					if u.win != nil {
+						u.win.Invalidate()
+					}
+				}
+				u.search = ""
+				u.draftFor = ""
+			}
+			if u.iconButton(c, lucide.ArchiveRestore, u.t("app.restore_project")).Clicked() {
+				u.unarchiveProject(p.ID)
 			}
 		})
 		ui.Divider(c)

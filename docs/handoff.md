@@ -1,6 +1,14 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-16。最近已提交 `3c63356`（日历/提醒/本地化）；本轮改动：同步设置 UX 与文档链接、中英双语 `docs/sync-guide.md`、应用内图标（设置关于/加载页，设置左上角品牌区已移除）、设置窗口默认宽度 1040 与配色卡片等宽不换行、提醒 `todoByID` 修复、错误本地化。提交后工作区保持干净。
+> 更新于 2026-12-21。最近已提交 `71ac132`（同步设置 UX、中英双语 `docs/sync-guide.md`、应用内图标、设置窗口 1040 与配色卡片一行、提醒 `todoByID` 修复、错误本地化）。
+>
+> 当前未提交进度：Cloudflare relay 已完成并通过全部验证——设计文档 `docs/cloudflare-relay.md`、`cloudflare-relay/` 实现与 `tests/`（10 个测试文件、66 个 Vitest 用例，`@cloudflare/vitest-plugin`）、`internal/app/cloudflare_integration_test.go`（环境变量门控的 Go 集成测试）和 `cloudflare-relay/scripts/local-integration.sh`（`wrangler dev` 一键联调，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。`npm run typecheck`、`npm test` 与本地联调均通过；`wrangler` 已升级到 `^4.175.0`，`compatibility_date` 为 `2026-12-01`（workerd `1.20261210.1`）。**剩余**：补部署 README、提交未提交的文档与实现。`README.md`、`README.en.md`、`docs/sync-guide.md` 已加入 Cloudflare relay 文档链接（未提交）。
+>
+> 2026-12-21 已修复用户反馈的三个 UI 问题（未提交，见 `cmd/mallowen/ui_fixes_test.go`）：1) 评论区去掉「还没有评论」等多余文案，空态改用空箱子（Inbox）图标，移除 `status.todo_added`/`status.comment_added`/`status.image_added` 状态与详情面板底部状态行；2) 快速添加栏补 `Cmd+Enter` 提交（不再完成选中 todo），标题输入改为可换行的 `TextAreaBase` 且 Enter/Cmd+Enter 保存不完成 todo；3) 详情标题非编辑态最多两行加省略号（悬停显示完整标题，点击进入编辑态换行显示），列表行标题最多两行加省略号。
+>
+> 2026-12-21 新增功能（未提交）：1) 项目归档——`App.ArchiveProject`/`UnarchiveProject`/`ArchivedProjects`、`Store.SetProjectArchived`（记录 `archived_at` op 可同步），归档后从左侧面板/管理列表隐藏且任务从 Today/Upcoming/Completed/搜索中隐藏，但可显式打开查看；入口：侧栏项目右键「归档项目」、管理窗口项目行归档按钮，已归档列表只在管理窗口「已归档」标签（显示已归档数量，可打开/恢复；侧栏不显示归档入口）；归档有音效（`completeSoundPath`）和行淡出动效（`archiveDuration`，`archivingProject`/`archivingAt`），恢复播放 `soundUndo`。2) 搜索弹窗（⌘K）底部右侧增加「本项目 / 全局」分段切换（默认全局，Tab 切换）；全局搜索排除已归档项目任务，本项目范围搜索当前 `SelectedProject` 的任务。测试见 `internal/app/archive_test.go`、`cmd/mallowen/archive_test.go`。
+>
+> 2026-12-21 调整：Today 视图新建任务的默认截止时间改为当前时间 +1 小时（`defaultTodayDue`，若跨过当天则封顶到 23:59:59），避免刚创建就逾期；Upcoming 仍默认明天 08:00；详情页「添加日期」默认同样用 +1 小时。
 
 ## 1. 项目一句话
 
@@ -13,6 +21,8 @@ Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo
 - 同步协议契约：`docs/sync-server-v1.md`（改动协议时同步更新它）
 - 运维文档：`docs/sync-server.md`
 - 同步设置与服务器部署指南（中英双语）：`docs/sync-guide.md`
+- Cloudflare relay 设计文档：`docs/cloudflare-relay.md`
+- Cloudflare relay 实现（Workers + D1 + R2，TypeScript）：`cloudflare-relay/`
 
 ## 2. 快速上手
 
@@ -35,6 +45,9 @@ go tool mygo dev                            # 启动开发版 App 并监听文�
 MALLOWEN_PREVIEW=1 go test ./cmd/mallowen -run TestPreview -count=1   # 渲染界面预览到 /tmp/mallowen-*.png
 go tool mygo build -platform darwin/arm64 -skip-dmg   # 构建 App，产物在 dist/darwin-arm64/Mallowen.app
 go build -o /tmp/mallowen-sync ./cmd/mallowen-sync    # 构建 relay
+(cd cloudflare-relay && npm run typecheck)            # Cloudflare relay 类型检查
+(cd cloudflare-relay && npm test)                     # Cloudflare relay Vitest（66 个用例）
+cloudflare-relay/scripts/local-integration.sh         # wrangler dev + Go 客户端集成测试
 ```
 
 推送（本机需要 gh 凭据）：
@@ -73,6 +86,8 @@ GIT_TERMINAL_PROMPT=0 \
 | internal/relay/ratelimit.go | 内存 token bucket 限流 |
 | internal/i18n/ | 中英文文案；新增文案两种语言都要加 |
 | cmd/mallowen-sync/main.go | relay CLI 标志（`-backup`、`-restore`、`-backup-dir`、`-blob-quota` 等） |
+| cloudflare-relay/ | Cloudflare relay 实现（已完成，待补部署 README/提交）：`src/index.ts` 路由、`src/ops.ts`、`snapshot.ts`、`blobs.ts`、`pairings.ts`、`devices.ts`、`key.ts`、`auth.ts`、`ratelimit.ts`、`scheduled.ts`、`metrics.ts`、`util.ts`、`protocol.ts`、`errors.ts`；`migrations/0001_init.sql`；`scripts/add-device.mjs`、`scripts/local-integration.sh`；`tests/`（Vitest）；`wrangler.toml` |
+| docs/cloudflare-relay.md | Cloudflare relay 架构/API/D1 schema/R2 布局/部署与测试设计文档 |
 | deploy/、Dockerfile、docker-compose.yml | 部署物 |
 | docs/adr/ | 架构决策（0002 local-first sync，0004 pairing） |
 | reference/ | 只读参考目录，被 gitignore 和 .dockerignore 排除，不要修改，也不要复制其中代码 |
@@ -154,6 +169,15 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 - `Store.BackupTo` 先 `PRAGMA wal_checkpoint(TRUNCATE)` 再复制文件；归档前用只读连接跑 `PRAGMA quick_check`。SQLite 插件拒绝了 `VACUUM INTO`（SQLITE_AUTH），不要再试。
 - 恢复前校验 manifest 版本和数据库里有 workspace；未加 `-force` 且目标 db 或 blobs 非空时拒绝；恢复会清 `-wal`/`-shm` 后原子替换 db，并替换整个 blob 目录。
 
+### Cloudflare relay（已完成，待提交）
+
+- 目标：在 Cloudflare Workers + D1 + R2 上实现与 Go relay 兼容的 v1 同步服务端，客户端协议不变。
+- 设计文档 `docs/cloudflare-relay.md` 已完成，6 个决策点已确认（单 workspace、D1 + R2、Cron 清理/备份、D1 固定窗口限流、`X-Mallowen-Encrypted` 透传、离线 `scripts/add-device.mjs` 初始化）。
+- 已创建 `cloudflare-relay/` 实现：`wrangler.toml`（D1 `DB`、R2 `BLOBS`、cron `17 * * * *`、`MAX_BLOB`/`BLOB_QUOTA`/`MAX_SNAPSHOT`/`BACKUP_PREFIX`）、D1 迁移 `migrations/0001_init.sql`（workspace/device/op/blob/blob_ref/snapshot/pairing/rate_limit，哈希以 hex TEXT 存储）、TypeScript 源文件覆盖 auth、ops push/pull（分块插入、幂等、410 snapshot_required）、snapshot GET/HEAD/PUT、blobs retain/put/get/head、pairings 状态机、devices、key 轮换、D1 固定窗口限流、scheduled 清理与可选备份、基础 metrics、请求 ID/脱敏日志。
+- 依赖已安装（wrangler ^4.175.0、typescript、@cloudflare/workers-types、vitest ^4.1.12、@cloudflare/vitest-plugin ^1.12.1；已从废弃的 vitest-pool-workers 迁移，workerd 1.20261210.1 支持 compatibility_date 2026-12-01）。
+- 测试：`npm run typecheck` 通过；`npm test` 66 个用例通过；`scripts/local-integration.sh` 用临时 `--persist-to` 状态启动 `wrangler dev` 并跑 `TestCloudflareRelayIntegration`（配对 SAS/key envelope、E2EE op/附件/快照往返、410 快照恢复、密钥轮换、设备撤销、并发推送幂等）全部通过。
+- **未完成**：Cloudflare relay 部署 README、提交。
+
 ## 5. 测试与调试方法
 
 - 测试全部是 `go test`，最常用：`go test ./internal/relay ./internal/app ./cmd/mallowen -count=1`。
@@ -195,6 +219,7 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 
 - [x] **冲突可见**：本地新增 `conflict` 表（schema 迁移 v2），`ApplyRemoteOps` 在远端 op 与当前字段值不同时记录保留/被覆盖两个版本（仅用户可见字段）；任务详情面板显示冲突卡片并可「知道了」忽略；`App.Conflicts` / `DismissConflict` 提供数据层。
 - [x] **E2EE**：已实现 `internal/e2ee`（XChaCha20-Poly1305、X25519 信封、`Keyring` 轮换）；配对下发 keyring 信封（`PairingStatus`/`PairingCompleted` 带 `key_envelope`，设备表保存公钥/信封）；客户端在 `syncer.Client` 边界加密 op 值（`{"e2ee":"..."}`）、附件（keyed 路径 + 密文 + `X-Mallowen-Encrypted` 头）和快照；新增 `GET/PUT /v1/key`，撤销其他设备时轮换密钥并为剩余设备重封；relay 迁移 v2。相关测试：`internal/e2ee/e2ee_test.go`、`internal/app/e2ee_test.go`、`internal/relay/key_test.go`、`cmd/mallowen/sync_keys_test.go`（含伪造轮换信封被拒绝、配对 claimer 公钥冻结/变更中止的回归测试）。
+- [ ] **Cloudflare relay 收尾**：`npm run typecheck` 与 `npm test` 已通过（66 个 Vitest 测试覆盖 ops/snapshot/blobs/pairings/devices/key/ratelimit/scheduled/health/auth）；本地 `wrangler dev` + Go 客户端联调已通过（`cloudflare-relay/scripts/local-integration.sh` + `internal/app/cloudflare_integration_test.go`，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。剩余：补部署 README、提交未提交的文档与实现。
 - [ ] **任务列表 #10「云同步」**：仍为 in_progress，可继续挂着或拆分。
 
 ### P3：暂缓 / 超出 v1
@@ -236,6 +261,7 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 ## 9. 最近提交
 
 ```text
+71ac132 feat: improve sync setup UX and add bilingual guide
 3c63356 feat: refine calendar, reminders, and localization
 5b79c4c docs: add app icon and update README status
 04f364d chore: ignore local agent notes in docker context

@@ -107,20 +107,26 @@ func TestQuickAddUsesDefaultProject(t *testing.T) {
 	}
 }
 
-func TestQuickAddDefaultDueIsEightAM(t *testing.T) {
+func TestQuickAddDefaultDueIsOneHourAhead(t *testing.T) {
 	ctx := context.Background()
 	a := newTestApp(t)
 	if err := a.OpenView(ctx, ViewToday); err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now()
 	id, err := a.AddTodo(ctx, "today task", "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	after := time.Now()
 	due := time.UnixMicro(a.Todo(id).DueAt)
-	now := time.Now()
-	if !sameLocalDay(due, now) || due.Hour() != 8 || due.Minute() != 0 {
-		t.Fatalf("today due = %s, want today 08:00", due)
+	wantMin := defaultTodayDue(before).Add(-time.Second)
+	wantMax := defaultTodayDue(after).Add(time.Second)
+	if due.Before(wantMin) || due.After(wantMax) {
+		t.Fatalf("today due = %s, want about one hour from now (%s..%s)", due, wantMin, wantMax)
+	}
+	if due.Before(before) {
+		t.Fatalf("new today task is already overdue: due %s, now %s", due, before)
 	}
 	if err := a.OpenView(ctx, ViewUpcoming); err != nil {
 		t.Fatal(err)
@@ -131,9 +137,21 @@ func TestQuickAddDefaultDueIsEightAM(t *testing.T) {
 		t.Fatal(err)
 	}
 	due = time.UnixMicro(a.Todo(id).DueAt)
-	tomorrow := now.AddDate(0, 0, 1)
+	tomorrow := after.AddDate(0, 0, 1)
 	if !sameLocalDay(due, tomorrow) || due.Hour() != 8 || due.Minute() != 0 {
 		t.Fatalf("upcoming due = %s, want tomorrow 08:00", due)
+	}
+}
+
+func TestDefaultTodayDueCapsAtEndOfDay(t *testing.T) {
+	now := time.Date(2026, 12, 21, 15, 0, 0, 0, time.Local)
+	if got := defaultTodayDue(now); !got.Equal(now.Add(time.Hour)) {
+		t.Fatalf("afternoon due = %s, want %s", got, now.Add(time.Hour))
+	}
+	late := time.Date(2026, 12, 21, 23, 30, 0, 0, time.Local)
+	got := defaultTodayDue(late)
+	if !sameLocalDay(got, late) || !got.After(late) || got.After(endOfDay(late)) {
+		t.Fatalf("late due = %s, want capped at end of day after %s", got, late)
 	}
 }
 

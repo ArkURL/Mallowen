@@ -150,6 +150,7 @@ go tool mygo native check internal/reminders/localnotify
 ## Sync documentation
 
 - [Sync setup and server deployment guide (Chinese and English)](docs/sync-guide.md)
+- [Cloudflare relay design document](docs/cloudflare-relay.md)
 - [Running the sync relay](docs/sync-server.md)
 - [v1 sync protocol contract](docs/sync-server-v1.md)
 
