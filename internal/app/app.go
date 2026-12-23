@@ -442,6 +442,11 @@ func (a *App) AddTodo(ctx context.Context, title, parentID string) (string, erro
 			return "", err
 		}
 	}
+	if a.Settings.DefaultPriority != 0 {
+		if err := a.store.UpdateTodo(ctx, t.ID, "priority", a.Settings.DefaultPriority); err != nil {
+			return "", err
+		}
+	}
 	if parentID == "" {
 		a.SelectedTodo = t.ID
 	}
@@ -534,6 +539,18 @@ func (a *App) descendantIDs(id string) []string {
 		}
 	}
 	return out
+}
+
+// SetPriority sets a todo's priority: 0 none, 1 low, 2 medium, 3 high.
+func (a *App) SetPriority(ctx context.Context, id string, priority int) error {
+	if priority < 0 || priority > 3 {
+		return errors.New("priority out of range")
+	}
+	if err := a.store.UpdateTodo(ctx, id, "priority", priority); err != nil {
+		return err
+	}
+	a.Status = ""
+	return a.Reload(ctx)
 }
 
 func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {

@@ -446,6 +446,25 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
+		priority := s.DefaultPriority
+		u.settingsRow(c, u.t("settings.default_priority"), u.t("settings.default_priority_desc"), func() {
+			values := priorityValues()
+			names := make([]string, len(values))
+			for i, p := range values {
+				names[i] = u.priorityLabel(p)
+			}
+			selected := u.priorityLabel(priority)
+			if ui.Select(c, &selected, names).Changed() {
+				for i, name := range names {
+					if name != selected {
+						continue
+					}
+					u.app.Settings.DefaultPriority = values[i]
+					u.saveSettings()
+					break
+				}
+			}
+		})
 		on := s.ConfirmDelete
 		u.settingsRow(c, u.t("settings.confirm_delete"), "", func() {
 			if ui.Switch(c, &on).Changed() {

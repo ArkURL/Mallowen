@@ -1804,7 +1804,7 @@ func (u *uiApp) completedBody(c *ui.Context) {
 			return
 		}
 		u.row(c, items[i].ID, false)
-	}).Grow(1)
+	}).Grow(1).Padding(0, 12, 0, 0)
 }
 
 func (u *uiApp) upcomingBody(c *ui.Context) {
@@ -1866,7 +1866,7 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 		}
 	})
 
-	ui.Scroll(c).Grow(1).Children(func() {
+	ui.Scroll(c).Grow(1).Padding(0, 12, 0, 0).Children(func() {
 		ui.Column(c).AlignSelf(ui.Stretch).Gap(8).Padding(0, 0, 12, 0).Children(func() {
 			shown := 0
 			for _, day := range days {
@@ -2055,7 +2055,7 @@ func (u *uiApp) content(c *ui.Context) {
 					return
 				}
 				u.row(c, u.app.Todos[i].ID, false)
-			}).Grow(1)
+			}).Grow(1).Padding(0, 12, 0, 0)
 		} else {
 			// The rows draw their own indent and arrow, so a row's
 			// background reaches the column's edges like the quick add.
@@ -2064,7 +2064,7 @@ func (u *uiApp) content(c *ui.Context) {
 			u.treeBody(c, func() {
 				ui.Outline(c, &u.outline, u.app.Roots(), u.app.Children, func(id string) {
 					u.row(c, id, true)
-				}).Grow(1)
+				}).Grow(1).Padding(0, 12, 0, 0)
 			})
 		}
 		u.searchPalette(c)
@@ -2921,7 +2921,7 @@ func (u *uiApp) board(c *ui.Context) {
 						ui.Text(c, fmt.Sprint(len(group.ids))).FontSize(9).TextColor(c.Theme().TextMuted)
 					})
 					ui.Divider(c)
-					ui.Scroll(c).Grow(1).Children(func() {
+					ui.Scroll(c).Grow(1).Padding(0, 12, 0, 0).Children(func() {
 						ui.Column(c).Gap(2).Children(func() {
 							for _, id := range group.ids {
 								u.row(c, id, false)
@@ -3204,6 +3204,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 			}
 			u.draftFor = ""
 		}
+		u.prioritySubmenu(m, *t)
 		u.projectSubmenu(c, m, *t)
 		m.Separator()
 		if u.applyShortcut(menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash), "delete").Danger().Chosen() {
@@ -3245,6 +3246,9 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 			}
 			meta := ui.Row(c).Gap(4)
 			meta.Children(func() {
+				if t.Priority > 0 {
+					u.priorityChip(c, t.Priority)
+				}
 				if u.app.View == app.ViewCompleted && t.CompletedAt > 0 {
 					u.chip(c, lucide.Check, u.dueLabel(time.UnixMicro(t.CompletedAt)), false)
 				} else if t.DueAt > 0 {
@@ -3370,6 +3374,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							u.app.Status = "status.test_sent"
 						}
 					}
+					u.prioritySubmenu(m, *t)
 					u.projectSubmenu(c, m, *t)
 					m.Separator()
 					if u.applyShortcut(m.Item(u.t("app.delete_task")).ID("delete"), "delete").Danger().Chosen() {
@@ -3500,6 +3505,8 @@ func (u *uiApp) detail(c *ui.Context) {
 						ui.Text(c, u.t("app.composer_hint")).FontSize(9).TextColor(c.Theme().TextMuted.Alpha(0.8)).Padding(1, 0)
 					})
 				}
+
+				u.prioritySelect(c, t)
 
 				projects := make([]domain.Project, 0, len(u.app.Projects))
 				for _, p := range u.app.Projects {

@@ -49,6 +49,8 @@
 > - 修复预览关闭后评论区无法滚动：关闭动画 `Settled` 时清空 `previewImage` 后补一次 `c.Invalidate()`，否则透明遮罩仍留在上一帧的 hit 树里吞掉滚轮/点击；测试改为 `Advance` 后不再手动 `Frame`。
 > - 主内容区底部增加 16 DIP padding（`content` 列 `Padding(top, 24, 16, 24)`），避免任务较多时最后一条 todo 贴住窗口底边。
 > - 评论 Markdown 渲染：richtext 编辑器会把输入的 Markdown 标点转义保存（`**bold**` → `\*\*bold\*\*`），`commentMarkdown`/`unescapeMarkdown` 在 `submitComment` 和 `saveCommentEdit` 保存前还原（跳过 code span/code block），评论输入框提示补充「支持 Markdown」。测试 `TestCommentTypedMarkdownRenders`。
+> 2026-12-23 滚动条遮挡优化：主内容区各 todo 滚动容器（已完成列表、Upcoming 滚动区、平铺 List、项目/收件箱 Outline、看板列内 Scroll）增加右侧 12 DIP padding，为 mygo 覆盖式滚动条（约 9 DIP）留出独立槽位，避免滚动条压在 todo 行背景/卡片上；与详情评论区的 `Padding(0, 12, 0, 0)` 保持一致。
+> 2026-12-23 新增 todo 优先级：`App.SetPriority`（0 无 / 1 低 / 2 中 / 3 高，校验范围并写 `priority` op）；`App.AddTodo` 套用 `Settings.DefaultPriority`（默认 0），设置 → 行为页新增「默认优先级」下拉；`cmd/mallowen/priority.go` 提供 `priorityChip`（列表行 meta 徽章，高=危险色/中=警告色/低=次要色）、详情面板 `prioritySelect` 下拉、行右键与详情「更多」的 `prioritySubmenu`；冲突提示中 priority 显示本地化名称。测试 `internal/app/priority_test.go`、`cmd/mallowen/priority_test.go`，并更新菜单测试期望。
 ## 1. 项目一句话
 
 Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo 原生绘制，UI 组件来自 onevra，数据存在本地 SQLite。写入通过字段级 op 记录，客户端之间通过自托管 relay 同步。

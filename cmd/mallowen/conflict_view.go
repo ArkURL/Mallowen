@@ -87,6 +87,9 @@ func (u *uiApp) conflictValue(field, raw string) string {
 	case "priority":
 		var n int64
 		if json.Unmarshal([]byte(raw), &n) == nil {
+			if n >= 0 && n <= 3 {
+				return u.priorityLabel(int(n))
+			}
 			return fmt.Sprint(n)
 		}
 	}

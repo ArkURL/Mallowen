@@ -77,7 +77,7 @@ func TestRowMenu(t *testing.T) {
 		t.Fatalf("row %q not found", title)
 	}
 	tt.RightClickAt(rect.X+rect.W/2, rect.Y+rect.H/2)
-	want := []string{"标记完成", "添加子任务", "设置提醒", "移动到项目", "-", "删除任务"}
+	want := []string{"标记完成", "添加子任务", "设置提醒", "优先级", "移动到项目", "-", "删除任务"}
 	got := tt.Menu()
 	if len(got) != len(want) {
 		t.Fatalf("menu = %v, want %v", got, want)
@@ -110,7 +110,7 @@ func TestDetailMoreMenu(t *testing.T) {
 		t.Fatalf("open detail menu: %v", err)
 	}
 	got := tt.Menu()
-	want := []string{"测试提醒（5 秒）", "移动到项目", "-", "删除任务"}
+	want := []string{"测试提醒（5 秒）", "优先级", "移动到项目", "-", "删除任务"}
 	if len(got) != len(want) {
 		t.Fatalf("menu = %v, want %v", got, want)
 	}
