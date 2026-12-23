@@ -743,7 +743,7 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 		ui.Text(c, "Mallowen").FontSize(16).Bold()
 		ui.Text(c, u.t("settings.about_body")).FontSize(11).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(6).Children(func() {
-			for _, tag := range []string{appVersion(), "macOS 13+", "MIT"} {
+			for _, tag := range []string{appVersion(), "macOS 13+", "MITNC-1.0"} {
 				ui.Text(c, tag).FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(3, 7).Radius(5).Background(c.Theme().SurfaceHover)
 			}
 		})

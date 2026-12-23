@@ -13,7 +13,7 @@ components from [onevra](https://github.com/oneo-me/onevra).
 
 [![Go](https://img.shields.io/badge/Go-1.27.3%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/dl/)
 [![Platform](https://img.shields.io/badge/platform-macOS-black?logo=apple&logoColor=white)](#)
-[![License](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](https://github.com/the-shop/mitnc/blob/main/LICENSE)
 [![Built with mygo](https://img.shields.io/badge/built%20with-mygo-6C47FF)](https://github.com/egoist/mygo)
 [![UI](https://img.shields.io/badge/UI-onevra-111111)](https://github.com/oneo-me/onevra)
 [![Status](https://img.shields.io/badge/status-beta-blue)](#)
@@ -173,7 +173,7 @@ go vet ./...
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
 
 ## Acknowledgements
 
