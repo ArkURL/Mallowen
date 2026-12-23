@@ -35,6 +35,7 @@ func TestSchemaVersionAndMigration(t *testing.T) {
 		"CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 		"CREATE TABLE reminder (id TEXT PRIMARY KEY, todo_id TEXT NOT NULL, fire_at INTEGER NOT NULL, timezone TEXT NOT NULL DEFAULT '', rrule TEXT NOT NULL DEFAULT '', snooze_until INTEGER NOT NULL DEFAULT 0, last_fired_at INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER NOT NULL DEFAULT 0)",
 		"CREATE TABLE todo (id TEXT PRIMARY KEY, project_id TEXT NOT NULL, parent_id TEXT NOT NULL DEFAULT '', rank TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', note_md TEXT NOT NULL DEFAULT '', note_format INTEGER NOT NULL DEFAULT 1, status INTEGER NOT NULL DEFAULT 0, priority INTEGER NOT NULL DEFAULT 0, due_at INTEGER NOT NULL DEFAULT 0, start_at INTEGER NOT NULL DEFAULT 0, completed_at INTEGER NOT NULL DEFAULT 0, archived_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER NOT NULL DEFAULT 0)",
+		"CREATE TABLE comment (id TEXT PRIMARY KEY, todo_id TEXT NOT NULL, body_md TEXT NOT NULL DEFAULT '', body_format INTEGER NOT NULL DEFAULT 1, author_device TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER NOT NULL DEFAULT 0)",
 		"CREATE TABLE op (id TEXT PRIMARY KEY, device_id TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL DEFAULT '', hlc TEXT NOT NULL, created_at INTEGER NOT NULL)",
 	} {
 		if _, err := db.Execute(ctx, stmt); err != nil {
@@ -53,6 +54,9 @@ func TestSchemaVersionAndMigration(t *testing.T) {
 	}
 	if version != latestSchemaVersion() {
 		t.Fatalf("legacy schema version = %d, want %d", version, latestSchemaVersion())
+	}
+	if _, err := legacy.ListComments(ctx, "none"); err != nil {
+		t.Fatalf("legacy comment table missing pinned_at after migration: %v", err)
 	}
 
 	// A database from a newer build is refused.

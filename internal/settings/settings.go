@@ -27,6 +27,9 @@ type Settings struct {
 	ShowCompletedView bool              `json:"show_completed_view"`
 	ShowCounts        bool              `json:"show_counts"`
 	ShowProjectColors bool              `json:"show_project_colors"`
+	ParseTitleDates   bool              `json:"parse_title_dates"`
+	AutoCheckUpdates  bool              `json:"auto_check_updates"`
+	LastUpdateCheck   int64             `json:"last_update_check,omitempty"`
 	CompleteBehavior  string            `json:"complete_behavior"` // archive, keep
 	DefaultPriority   int               `json:"default_priority"`
 	Shortcuts         map[string]string `json:"shortcuts"`
@@ -54,6 +57,8 @@ func Default() Settings {
 		ShowCompleted:     false,
 		ShowCounts:        true,
 		ShowProjectColors: true,
+		ParseTitleDates:   true,
+		AutoCheckUpdates:  true,
 		CompleteBehavior:  "archive",
 		DefaultPriority:   0,
 		Shortcuts:         shortcuts.Defaults(),

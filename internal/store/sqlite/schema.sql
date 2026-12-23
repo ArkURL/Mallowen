@@ -45,6 +45,7 @@ CREATE TABLE IF NOT EXISTS comment (
   body_md TEXT NOT NULL DEFAULT '',
   body_format INTEGER NOT NULL DEFAULT 1,
   author_device TEXT NOT NULL DEFAULT '',
+  pinned_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   deleted_at INTEGER NOT NULL DEFAULT 0

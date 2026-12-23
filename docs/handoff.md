@@ -1,6 +1,6 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-21。最近已提交 `71ac132`（同步设置 UX、中英双语 `docs/sync-guide.md`、应用内图标、设置窗口 1040 与配色卡片一行、提醒 `todoByID` 修复、错误本地化）。
+> 更新于 2026-12-23。最近已提交 `71ac132`（同步设置 UX、中英双语 `docs/sync-guide.md`、应用内图标、设置窗口 1040 与配色卡片一行、提醒 `todoByID` 修复、错误本地化）。
 >
 > 当前未提交进度：Cloudflare relay 已完成并通过全部验证——设计文档 `docs/cloudflare-relay.md`、`cloudflare-relay/` 实现与 `tests/`（10 个测试文件、66 个 Vitest 用例，`@cloudflare/vitest-plugin`）、`internal/app/cloudflare_integration_test.go`（环境变量门控的 Go 集成测试）和 `cloudflare-relay/scripts/local-integration.sh`（`wrangler dev` 一键联调，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。`npm run typecheck`、`npm test` 与本地联调均通过；`wrangler` 已升级到 `^4.175.0`，`compatibility_date` 为 `2026-12-01`（workerd `1.20261210.1`）。**剩余**：补部署 README、提交未提交的文档与实现。`README.md`、`README.en.md`、`docs/sync-guide.md` 已加入 Cloudflare relay 文档链接（未提交）。
 >
@@ -9,7 +9,46 @@
 > 2026-12-21 新增功能（未提交）：1) 项目归档——`App.ArchiveProject`/`UnarchiveProject`/`ArchivedProjects`、`Store.SetProjectArchived`（记录 `archived_at` op 可同步），归档后从左侧面板/管理列表隐藏且任务从 Today/Upcoming/Completed/搜索中隐藏，但可显式打开查看；入口：侧栏项目右键「归档项目」、管理窗口项目行归档按钮，已归档列表只在管理窗口「已归档」标签（显示已归档数量，可打开/恢复；侧栏不显示归档入口）；归档有音效（`completeSoundPath`）和行淡出动效（`archiveDuration`，`archivingProject`/`archivingAt`），恢复播放 `soundUndo`。2) 搜索弹窗（⌘K）底部右侧增加「本项目 / 全局」分段切换（默认全局，Tab 切换）；全局搜索排除已归档项目任务，本项目范围搜索当前 `SelectedProject` 的任务。测试见 `internal/app/archive_test.go`、`cmd/mallowen/archive_test.go`。
 >
 > 2026-12-21 调整：Today 视图新建任务的默认截止时间改为当前时间 +1 小时（`defaultTodayDue`，若跨过当天则封顶到 23:59:59），避免刚创建就逾期；Upcoming 仍默认明天 08:00；详情页「添加日期」默认同样用 +1 小时。
+>
+> 2026-12-21 新增：评论置顶（`Comment.PinnedAt`、store 迁移 v3 给 `comment` 加 `pinned_at`、`Store.SetCommentPinned`/`App.SetCommentPinned`，`pinned_at` 作为 comment op 同步/快照/备份；`ListComments` 置顶优先按 pinned_at 倒序，再按 created_at；UI 评论卡片新增置顶/取消置顶按钮与右键菜单、置顶标识/高亮边框，置顶后滚动到顶部；测试 `internal/app/comment_pin_test.go`、`internal/store/sqlite/comment_pin_test.go`、`cmd/mallowen/comment_pin_test.go`）。
+>
+> 2026-12-22 新增：置顶评论拖拽排序与动效——置顶评论卡片头部新增拖拽手柄（`comment_drag.go`，`commentDrag` + `ui.Drag`/`DragOver`/`Drop` + `dropLine`），拖拽调整置顶评论顺序，`Store.ReorderPinnedComments`/`App.ReorderPinnedComments` 通过重写 `pinned_at`（大者在前）保持同步与快照兼容；置顶/取消置顶与拖拽排序后卡片按新旧位置滑动（`commentSlide`，`commentMoveDuration` 220ms）并给刚置顶的卡片强调色闪动（`animateCommentOrder`/`commentSlideAt`）；测试覆盖 `TestReorderPinnedCommentsAndSync`、`TestReorderPinnedComments`、`TestPinnedCommentDragReorder`、`TestCommentSlideProgress`。
+>
+> 2026-12-22 优化完成音效延迟：`playSound` 改为优先播放预解码到内存的 mygo `audio.Sound`（`sound.go` 新增 AIFF PCM 解码 `decodeAIFF` 与路径缓存，启动时 `preloadAppSounds` 后台预加载全部预设音效和撤销音效，设置里打开声音时也会预加载），不再每次完成都启动 `afplay` 子进程；解码失败才回退 `afplay`/Shell.Beep。测试 `TestDecodeAIFF`（含真实系统音效解码）。
+>
+> 2026-12-22 新增：空格键切换当前选中/聚焦 todo 的展开与折叠（`bindShortcuts` 注册 `c.OnWindowShortcut(0, ui.KeySpace, u.toggleSelectedExpanded)`，仅项目/收件箱大纲视图生效，复用 `toggleOutlineOpen`，文本输入框聚焦时空格仍正常输入）。测试 `TestSpaceTogglesSelectedTodoExpanded`、`TestSpaceInTextInputDoesNotToggleOutline`。
+>
+> 2026-12-22 新增：Enter 完成当前选中/聚焦 todo（`completeSelectedTodo`，已完成的 todo 不处理）；单键 Space/Enter 快捷键仅在 `!c.FocusTakesText()` 时注册，避免抢占输入框/富文本编辑器/搜索框的 Space 与 Enter。测试 `TestEnterCompletesSelectedTodo`。
+>
+> 2026-12-22 新增：从 todo 标题识别日期时间并填充截止日期——`cmd/mallowen/title_date.go`（`parseTitleDue` 支持中文/英文常见表达：`12月28日`、`12月28日 下午3点`、`明天上午9点`、`下周一`、`12/28`、`Dec 28 3pm`、`tomorrow 9:30` 等；只给日期默认当天 23:59:59，只给时间默认今天、已过则明天）。快捷添加、子任务和标题编辑（仅当标题中的日期变化或原先无日期时）会写入 due；设置新增 `ParseTitleDates`（`parse_title_dates`，默认开启）和「行为 → 任务 → 从标题识别日期」开关。测试 `TestParseTitleDue`、`TestQuickAddParsesTitleDate`、`TestQuickAddTitleDateRespectsSetting`、`TestTitleEditParsesDate`、`TestSettingsShowsParseTitleDates`。
+>
+> 2026-12-22 修复：右键 todo 菜单点「删除任务」或 Cmd+Backspace 无反应——原因是先设置 `confirmDelete=true` 再切换选中 todo，下一帧 `syncDrafts` 因 `draftFor` 不匹配把 `confirmDelete` 重置为 false。新增 `requestDeleteTodo(id)` 统一处理（先选中 todo 并 `syncDrafts`，再显示确认卡片；关闭确认时直接删除），行右键菜单、详情更多菜单、删除快捷键和滑动删除都改用它。测试 `TestRowMenuDeleteShowsConfirmation`、`TestDeleteShortcutShowsConfirmation`。
+>
+> 2026-12-22 调整：删除确认从详情页内联卡片改为窗口居中的模态确认对话框（`deleteConfirmDialog` 使用 mygo `ui.AlertDialogWith`，取消按钮默认聚焦，删除为 destructive 按钮；在 `content` 中以 `defer` 绘制，Esc/取消关闭，确认后删除当前选中 todo）。
+>
+> 2026-12-22 新增：删除 todo 的动效与擦除音效——`startDeleteTodo` 播放 `eraseCue`（`sound.go` 用 mygo `audio.NewSound` 合成约 420ms 的柔和纸张褶皱/擦拭噪声，低通从 2.2kHz 扫到 500Hz 并叠加随机碎屑颗粒，参考 macOS 清空废纸篓音效，遵循声音开关）并让行在 `deleteDuration` 200ms 内淡出、右滑、微缩（`deletingID`/`deletingAt`/`deleteProgress`），动画结束后再 `commitDelete` 真正删除；无窗口测试直接删除。确认弹窗、无确认删除、快捷键和滑动删除都走此流程。测试 `TestEraseCue`。
+>
+> 2026-12-22 修复/优化：Cmd+N 改为弹出居中快速添加弹窗（`quickAddDialog`，类似 ⌘K 搜索弹窗，仅一行输入框，placeholder 显示目标项目，Enter 调 `addTodoTitle` 在当前项目新增 todo 并关闭，Esc/点击遮罩关闭；`quickAdd` 状态与 `quickAddProject`），不再聚焦顶部快捷添加输入框；`addRootTodo` 与弹窗共用 `addTodoTitle`（含视图默认 due 和标题日期解析）。测试 `TestCmdNOpensQuickAddDialogAndAddsToProject`、`TestCmdNQuickAddDialogEscapeCloses`、`TestCmdNQuickAddDialogParsesTitleDate`。
+>
+> 2026-12-22 新增：方向键聚焦/切换 todo——`visibleTodoIDs` 按当前视图返回可见顺序（Today/Search 平铺、Upcoming 按天、Completed 按筛选、项目/收件箱按大纲展开状态或标签看板、看板按分组），`moveTodoFocus` 在无选中时 Down 聚焦第一个、Up 聚焦最后一个，之后上下移动并夹在首尾；`focusTodo` 选中并滚动到该行；单键快捷键同样受 `!c.FocusTakesText()` 保护，输入框内方向键不切换 todo。测试 `TestArrowKeysFocusTodos`、`TestArrowKeysSkipFoldedOutlineChildren`、`TestArrowKeysInTextInputDoNotMoveTodoFocus`。
+>
+> 2026-12-22 修复：右侧栏展开/折叠时切换图标跳到侧栏左缘再滑回右侧——onevra `shells/sidebar` 在收起时立即把 `toggleInRight` 置为 false，按钮切到主 header（其右边界随侧栏收缩）导致跳动。已把该包 fork 到 `internal/ui/sidebar`（含本地 `l10n` 子包，`cmd/mallowen/main_desktop.go` 改用本地包），收起/展开动画期间让 `toggleInRight` 保持为 true 并给 `right-header` 至少保留 `rightInset+toggleSize` 宽度，使按钮始终锚定窗口右缘；新增回归测试 `internal/ui/sidebar/shell_right_toggle_test.go`。
 
+>
+> 2026-12-23 接入 mygo 原生更新插件：`mygo.json` 增加 `updates`（`publicKey` + `github: ArkURL/Mallowen`，密钥用 `go tool mygo keygen` 生成，私钥在 `~/Library/Application Support/mygo/update-keys/mygo-update.key`，未进仓库）；`cmd/mallowen/update.go` 封装 `installUpdater`（`mygo.Use(native.New(updater.Options{}))`）、`checkForUpdates`、`automaticChecks`/`setAutomaticChecks`、`availableUpdateVersion`、`onUpdaterChange` 和 `appVersion`；`main_desktop.go` 在注册 `WhenReady` 之后、`App.Run` 之前调用 `installUpdater()`，并监听更新状态刷新设置窗口；设置 → 关于页「检查更新」按钮调用 `updater.CheckForUpdates()`，新增「自动检查更新」开关和「发现新版本」提示，版本标签改用 `mygo.App.Version()`；测试 `cmd/mallowen/update_test.go`。发布时设置 `MYGO_UPDATER_PRIVATE_KEY` 并执行 `go tool mygo build -platform darwin/arm64 -upload`（当前仍为 ad hoc 签名，公开分发需后续配置 Developer ID 和公证）。
+>
+> 2026-12-23 更新流程调整：自动检查不再由插件后台弹窗/自动下载——`installUpdater` 用 `native.New(updater.Options{DisableAutomaticChecks: true})` 并在启动时 `updater.SetAutomaticChecks(false)`；应用自己按设置 `Settings.AutoCheckUpdates`（默认开启，`settings.auto_check_updates`）每 7 天用 `mygo.Updater.Check` 只查 manifest（上次检查时间存 `Settings.LastUpdateCheck`，启动时未到期则只等待剩余时间），发现新版本只记录 `uiApp.updateVersion`，通过本地 sidebar 新增的 `LeftLeading` 选项把下载图标放在左侧栏折叠按钮右侧（`app.update_available` 提示，折叠/动画时也保持显示），不下载不安装；点击图标或设置页「检查」按钮才调用 `updater.CheckForUpdates()` 打开 mygo 原生更新窗口，由用户确认「Install Update」后再下载/安装/重启。插件 `OnChange` 同步 `AvailableVersion` 到图标。测试 `cmd/mallowen/update_test.go` 覆盖图标出现/点击、只检查不下载、自动检查开关与插件状态同步。
+>
+> 2026-12-23 修复：收起左侧栏时背景从主题色突变成淡蓝色——本地 fork 的 `internal/ui/sidebar` 在收起时对侧栏内容列调用 `Disabled(!s.leftOpen)`，mygo 默认会把 disabled 子树降到 50% 透明度，透明窗口的 vibrancy 材质透出来；给左右侧栏内容列加 `.DimDisabled(false)`（仍禁用交互、不再变淡），并新增 `internal/ui/sidebar/shell_sidebar_color_test.go` 回归测试。
+>
+> 2026-12-23 设置 → 关于页「反馈问题」按钮接入 `feedbackIssueURL`（`https://github.com/ArkURL/Mallowen/issues/new`），点击用 `c.OpenURL` 打开 GitHub 新建 Issue 页；按钮文案改为「提交 Issue / File an issue」，并补充描述文案，测试 `TestSettingsAboutFeedbackOpensIssue`。
+>
+> 2026-12-23 修复/功能：
+> - 完成父 todo 时 `App.SetDone` 递归级联完成所有未完成后代（同一 `completed_at`），取消完成时只恢复与父级同批完成的子项；避免父项隐藏后子项被 `Roots()` 当成顶层并按 due/rank 重排。测试 `TestCompletingParentCompletesDescendants`、`TestRestoringParentKeepsEarlierDoneChild`。
+> - 评论图片预览：`cmd/mallowen/comment_markdown.go` 的 `commentMarkdownView` 按顶层块拆分，纯图片段落由 `commentImageRow` 渲染成可点击图片，点击打开 `imagePreviewDialog`（`ui.Overlay` + `Modal`，遮罩/关闭按钮/Esc 关闭）；打开时遮罩淡入、图片从 0.92 放大并上浮淡入（spring 320ms Bounce 0.18，轻微回弹），关闭时反向缩放淡出（180ms EaseInOut）动画结束后才卸载，`previewImage` 随选中项切换清空。测试 `TestCommentImagePreviewOpensAndCloses`（覆盖关闭退出动画）。（未用 `markdown.Options.Block`：设置后会导致下一条编辑评论的编辑器 AutoFocus 失效。）
+> - 修复预览关闭后评论区无法滚动：关闭动画 `Settled` 时清空 `previewImage` 后补一次 `c.Invalidate()`，否则透明遮罩仍留在上一帧的 hit 树里吞掉滚轮/点击；测试改为 `Advance` 后不再手动 `Frame`。
+> - 主内容区底部增加 16 DIP padding（`content` 列 `Padding(top, 24, 16, 24)`），避免任务较多时最后一条 todo 贴住窗口底边。
+> - 评论 Markdown 渲染：richtext 编辑器会把输入的 Markdown 标点转义保存（`**bold**` → `\*\*bold\*\*`），`commentMarkdown`/`unescapeMarkdown` 在 `submitComment` 和 `saveCommentEdit` 保存前还原（跳过 code span/code block），评论输入框提示补充「支持 Markdown」。测试 `TestCommentTypedMarkdownRenders`。
 ## 1. 项目一句话
 
 Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo 原生绘制，UI 组件来自 onevra，数据存在本地 SQLite。写入通过字段级 op 记录，客户端之间通过自托管 relay 同步。

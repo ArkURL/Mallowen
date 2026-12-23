@@ -17,6 +17,8 @@ import (
 	apptheme "github.com/arkurl/Mallowen/internal/theme"
 )
 
+const feedbackIssueURL = "https://github.com/ArkURL/Mallowen/issues/new"
+
 func (u *uiApp) openSettings() {
 	if u.settingsSection == "sync" {
 		u.prepareSyncSection()
@@ -123,7 +125,7 @@ func (u *uiApp) settingsView(c *ui.Context) {
 			ui.Divider(c)
 			ui.Row(c).Gap(6).Padding(0, 8).Children(func() {
 				ui.Column(c).Width(5).Height(5).Radius(3).Background(c.Theme().TextMuted.Alpha(0.5))
-				ui.Text(c, "Mallowen 0.1.0").FontSize(9.5).TextColor(c.Theme().TextMuted)
+				ui.Text(c, "Mallowen "+appVersion()).FontSize(9.5).TextColor(c.Theme().TextMuted)
 			})
 		})
 		ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
@@ -437,6 +439,13 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 	s := u.app.Settings
 	u.settingsHeader(c, u.t("settings.behavior"))
 	u.settingsGroup(c, u.t("settings.task_group"), func() {
+		parseDates := s.ParseTitleDates
+		u.settingsRow(c, u.t("settings.parse_title_dates"), u.t("settings.parse_title_dates_desc"), func() {
+			if ui.Switch(c, &parseDates).Changed() {
+				u.app.Settings.ParseTitleDates = parseDates
+				u.saveSettings()
+			}
+		})
 		on := s.ConfirmDelete
 		u.settingsRow(c, u.t("settings.confirm_delete"), "", func() {
 			if ui.Switch(c, &on).Changed() {
@@ -467,6 +476,9 @@ func (u *uiApp) settingsBehavior(c *ui.Context) {
 		u.settingsRow(c, u.t("settings.sound"), "", func() {
 			if ui.Switch(c, &sound).Changed() {
 				u.app.Settings.Sound = sound
+				if sound {
+					u.preloadAppSounds()
+				}
 				u.saveSettings()
 			}
 		})
@@ -731,17 +743,33 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 		ui.Text(c, "Mallowen").FontSize(16).Bold()
 		ui.Text(c, u.t("settings.about_body")).FontSize(11).TextColor(c.Theme().TextMuted)
 		ui.Row(c).Gap(6).Children(func() {
-			for _, tag := range []string{"0.1.0", "macOS 13+", "MIT"} {
+			for _, tag := range []string{appVersion(), "macOS 13+", "MIT"} {
 				ui.Text(c, tag).FontSize(9.5).TextColor(c.Theme().TextMuted).Padding(3, 7).Radius(5).Background(c.Theme().SurfaceHover)
 			}
 		})
 	})
 	u.settingsGroup(c, u.t("settings.support_group"), func() {
-		u.settingsRow(c, u.t("settings.check_updates"), u.t("settings.check_updates_desc"), func() {
-			ui.Button(c, u.t("settings.check"))
+		updateDesc := u.t("settings.check_updates_desc")
+		if u.updateVersion != "" {
+			updateDesc = u.tf("settings.update_available", u.updateVersion)
+		}
+		u.settingsRow(c, u.t("settings.check_updates"), updateDesc, func() {
+			if ui.Button(c, u.t("settings.check")).Clicked() {
+				checkForUpdates()
+			}
 		})
-		u.settingsRow(c, u.t("settings.feedback"), "", func() {
-			ui.Button(c, u.t("settings.open_github"))
+		auto := u.app.Settings.AutoCheckUpdates
+		u.settingsRow(c, u.t("settings.auto_check_updates"), u.t("settings.auto_check_updates_desc"), func() {
+			if ui.Switch(c, &auto).Changed() {
+				u.app.Settings.AutoCheckUpdates = auto
+				u.saveSettings()
+				u.scheduleUpdateCheck(updateCheckDelay)
+			}
+		})
+		u.settingsRow(c, u.t("settings.feedback"), u.t("settings.feedback_desc"), func() {
+			if ui.Button(c, u.t("settings.open_github")).Clicked() {
+				c.OpenURL(feedbackIssueURL)
+			}
 		})
 	})
 }

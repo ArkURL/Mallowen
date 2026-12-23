@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/arkurl/Mallowen/internal/ui/sidebar"
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
@@ -28,7 +29,6 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/oneo-me/onevra/source/components"
 	"github.com/oneo-me/onevra/source/icons/lucide"
-	"github.com/oneo-me/onevra/source/shells/sidebar"
 
 	"github.com/arkurl/Mallowen/internal/app"
 	"github.com/arkurl/Mallowen/internal/attachments"
@@ -54,6 +54,8 @@ type uiApp struct {
 	settingsWin      *mygo.Window
 	settingsLoading  bool
 	settingsWarm     bool
+	updateVersion    string
+	updateTimer      *time.Timer
 	secrets          secretStore
 	syncToken        string
 	syncURLDraft     string
@@ -115,9 +117,8 @@ type uiApp struct {
 	bitsMu sync.Mutex
 	bits   map[string]*ui.Bitmap
 
-	search        string
-	focusSearch   bool
-	focusQuickAdd bool
+	search      string
+	focusSearch bool
 
 	newProject         string
 	newProjectOpen     bool
@@ -139,6 +140,9 @@ type uiApp struct {
 	completingID      string
 	completingAt      time.Time
 	completeGen       int
+	deletingID        string
+	deletingAt        time.Time
+	deleteGen         int
 	archivingProject  string
 	archivingAt       time.Time
 	archiveGen        int
@@ -150,7 +154,12 @@ type uiApp struct {
 	recordingShortcut string
 	shortcutPending   string
 	spotlight         searchState
+	quickAdd          quickAddState
 	md                markdown.Options
+	previewImage      string
+	previewImageAlt   string
+	previewStarted    bool
+	previewClosing    bool
 	clipPreviews      map[string][]byte
 	commentEditID     string
 	commentEditDoc    *richtext.Document
@@ -159,6 +168,9 @@ type uiApp struct {
 	commentFollow     bool
 	commentFollowAt   time.Time
 	commentFollowMaxY float32
+	commentBounds     map[string]ui.Rect
+	commentSlides     map[string]commentSlide
+	commentAnimGen    int
 	swipe             map[string]*mobile.SwipeState
 
 	draftTitle   string
@@ -423,8 +435,12 @@ func (u *uiApp) syncDrafts() {
 	u.focusTitle = false
 	u.cancelCommentEdit()
 	u.commentFollow = false
+	u.clearImagePreview()
 	u.commentsScroll.X = 0
 	u.commentsScroll.Y = 0
+	u.commentBounds = nil
+	u.commentSlides = nil
+	u.commentAnimGen++
 	u.doc = richtext.NewDocument(richtext.NewText(""))
 	if t := u.todoByID(sel); t != nil {
 		u.draftTitle = t.Title
@@ -676,17 +692,33 @@ func (u *uiApp) unarchiveProject(id string) {
 	u.refreshManage()
 }
 
+// addTodoTitle adds a root todo to the current project, applying the
+// view's due defaults and any date written in the title.
+func (u *uiApp) addTodoTitle(title string) error {
+	ctx := context.Background()
+	id, err := u.app.AddTodo(ctx, title, "")
+	if err != nil {
+		return err
+	}
+	if due, ok := u.parseTitleDueFor(title); ok {
+		if err := u.app.SetDue(ctx, id, due); err != nil {
+			return err
+		}
+	}
+	u.draftFor = ""
+	return nil
+}
+
 func (u *uiApp) addRootTodo() {
 	title := strings.TrimSpace(u.newTodo)
 	if title == "" {
 		return
 	}
-	if _, err := u.app.AddTodo(context.Background(), title, ""); err != nil {
+	if err := u.addTodoTitle(title); err != nil {
 		u.fail(err)
 		return
 	}
 	u.newTodo = ""
-	u.draftFor = ""
 }
 
 func (u *uiApp) addSubtask(parent string) {
@@ -694,9 +726,17 @@ func (u *uiApp) addSubtask(parent string) {
 	if title == "" {
 		return
 	}
-	if _, err := u.app.AddTodo(context.Background(), title, parent); err != nil {
+	ctx := context.Background()
+	id, err := u.app.AddTodo(ctx, title, parent)
+	if err != nil {
 		u.fail(err)
 		return
+	}
+	if due, ok := u.parseTitleDueFor(title); ok {
+		if err := u.app.SetDue(ctx, id, due); err != nil {
+			u.fail(err)
+			return
+		}
 	}
 	u.newChild = ""
 	u.subtaskOpen = true
@@ -704,11 +744,29 @@ func (u *uiApp) addSubtask(parent string) {
 }
 
 func (u *uiApp) saveTitleNow(id, title string) {
-	if strings.TrimSpace(title) == "" {
+	title = strings.TrimSpace(title)
+	if title == "" {
 		return
 	}
-	if err := u.app.SetTitle(context.Background(), id, title); err != nil {
+	ctx := context.Background()
+	oldTitle := ""
+	if t := u.locateTodo(id); t != nil {
+		oldTitle = t.Title
+	}
+	if err := u.app.SetTitle(ctx, id, title); err != nil {
 		u.fail(err)
+		return
+	}
+	if !u.app.Settings.ParseTitleDates {
+		return
+	}
+	now := time.Now()
+	oldDue, oldOK := parseTitleDue(oldTitle, now)
+	newDue, newOK := parseTitleDue(title, now)
+	if newOK && (!oldOK || !newDue.Equal(oldDue)) {
+		if err := u.app.SetDue(ctx, id, newDue); err != nil {
+			u.fail(err)
+		}
 	}
 }
 
@@ -769,7 +827,7 @@ func (u *uiApp) saveReminder(todoID string) {
 }
 
 func (u *uiApp) submitComment(todoID string) {
-	body := u.doc.Text().Markdown()
+	body := commentMarkdown(u.doc.Text())
 	if strings.TrimSpace(body) == "" {
 		return
 	}
@@ -823,13 +881,146 @@ func (u *uiApp) outlineArrow(c *ui.Context, id string) {
 	slot.Children(func() {
 		components.Icon(c, icon).Size(11, 11).TextColor(c.Theme().TextMuted)
 	})
-	slot.OnClick(func() {
-		if u.outline.Open.Has(id) {
-			u.outline.Open.Remove(id)
+	slot.OnClick(func() { u.toggleOutlineOpen(id) })
+}
+
+// toggleOutlineOpen opens or closes a todo's subtasks in the outline.
+func (u *uiApp) toggleOutlineOpen(id string) {
+	if id == "" || u.app.Children(id) == nil {
+		return
+	}
+	if u.outline.Open.Has(id) {
+		u.outline.Open.Remove(id)
+	} else {
+		u.outline.Open.Add(id)
+	}
+	if u.win != nil {
+		u.win.Invalidate()
+	}
+}
+
+// toggleSelectedExpanded toggles the selected todo's subtasks in outline
+// views, which Space does while a todo is selected.
+func (u *uiApp) toggleSelectedExpanded() {
+	if !u.canReparentTodos() {
+		return
+	}
+	u.toggleOutlineOpen(u.app.SelectedTodo)
+}
+
+// visibleTodoIDs lists the todos shown in the current view, top to bottom,
+// in the order the arrow keys move through them.
+func (u *uiApp) visibleTodoIDs() []string {
+	switch u.app.View {
+	case app.ViewUpcoming:
+		days := u.upcomingDays()
+		out := make([]string, 0, len(u.app.Todos))
+		for _, day := range days {
+			if u.upcomingDay > 0 && !sameDay(day, days[u.upcomingDay-1]) {
+				continue
+			}
+			out = append(out, u.dayTodoIDs(day)...)
+		}
+		return out
+	case app.ViewCompleted:
+		items := u.completedFiltered()
+		out := make([]string, 0, len(items))
+		for _, t := range items {
+			out = append(out, t.ID)
+		}
+		return out
+	case app.ViewProject, app.ViewInbox:
+		if u.groupByTag {
+			groups := u.tagGroups()
+			out := make([]string, 0, len(u.app.Todos))
+			for _, g := range groups {
+				out = append(out, g.ids...)
+			}
+			return out
+		}
+		out := make([]string, 0, len(u.app.Todos))
+		var walk func([]string)
+		walk = func(ids []string) {
+			for _, id := range ids {
+				out = append(out, id)
+				if u.outline.Open.Has(id) {
+					walk(u.app.Children(id))
+				}
+			}
+		}
+		walk(u.app.Roots())
+		return out
+	default:
+		out := make([]string, 0, len(u.app.Todos))
+		for _, t := range u.app.Todos {
+			out = append(out, t.ID)
+		}
+		return out
+	}
+}
+
+// focusTodo selects a todo for the keyboard and brings its row into view.
+func (u *uiApp) focusTodo(id string) {
+	if id == "" {
+		return
+	}
+	if id != u.app.SelectedTodo {
+		if err := u.app.SelectTodo(context.Background(), id); err != nil {
+			u.fail(err)
 			return
 		}
-		u.outline.Open.Add(id)
-	})
+		u.draftFor = ""
+	}
+	u.scrollToTodo(id)
+	if u.win != nil {
+		u.win.Invalidate()
+	}
+}
+
+// moveTodoFocus moves the keyboard focus down or up the visible todo list.
+// From no selection, Down focuses the first todo and Up the last.
+func (u *uiApp) moveTodoFocus(delta int) {
+	ids := u.visibleTodoIDs()
+	if len(ids) == 0 {
+		return
+	}
+	idx := -1
+	for i, id := range ids {
+		if id == u.app.SelectedTodo {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		if delta < 0 {
+			idx = len(ids) - 1
+		} else {
+			idx = 0
+		}
+	} else {
+		idx += delta
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(ids) {
+			idx = len(ids) - 1
+		}
+	}
+	u.focusTodo(ids[idx])
+}
+
+// completeSelectedTodo marks the selected todo done, which Enter does while
+// a todo is focused.
+func (u *uiApp) completeSelectedTodo(c *ui.Context) {
+	id := u.app.SelectedTodo
+	if id == "" {
+		return
+	}
+	t := u.app.Todo(id)
+	if t == nil || t.Done() {
+		return
+	}
+	u.startComplete(c, id, t.Title)
 }
 
 // todoDepth counts the parents of a todo, for an outline row's indent.
@@ -966,12 +1157,20 @@ func (u *uiApp) copyComment(c *ui.Context, cm domain.Comment) {
 
 // commentIcon is the small quiet button a comment's actions use.
 func (u *uiApp) commentIcon(c *ui.Context, icon func() *ui.SVG, label string) ui.Element {
+	return u.commentActionIcon(c, icon, label, false)
+}
+
+func (u *uiApp) commentActionIcon(c *ui.Context, icon func() *ui.SVG, label string, accent bool) ui.Element {
 	e := ui.Column(c).Width(22).Height(22).Center().Radius(5).Label(label).Role(ui.RoleButton).Cursor(ui.CursorPointer)
 	if e.Hovered() {
 		e.Background(c.Theme().Border.Alpha(0.6))
 	}
 	e.Children(func() {
-		components.Icon(c, icon).Size(12, 12).TextColor(c.Theme().TextMuted)
+		color := c.Theme().TextMuted
+		if accent {
+			color = c.Theme().Accent
+		}
+		components.Icon(c, icon).Size(12, 12).TextColor(color)
 	})
 	return e
 }
@@ -993,7 +1192,7 @@ func (u *uiApp) saveCommentEdit() {
 	if u.commentEditDoc == nil {
 		return
 	}
-	body := u.commentEditDoc.Text().Markdown()
+	body := commentMarkdown(u.commentEditDoc.Text())
 	if strings.TrimSpace(body) == "" {
 		return
 	}
@@ -1003,6 +1202,25 @@ func (u *uiApp) saveCommentEdit() {
 	}
 	u.cancelCommentEdit()
 	u.cleanupAttachments()
+}
+
+// toggleCommentPin pins a comment to the top of the task's comments, or
+// unpins it. The cards glide to their new places, and the pinned card
+// flashes its accent as it rises.
+func (u *uiApp) toggleCommentPin(c *ui.Context, cm domain.Comment) {
+	pinned := cm.PinnedAt == 0
+	old := u.snapshotCommentBounds()
+	if err := u.app.SetCommentPinned(context.Background(), cm.ID, pinned); err != nil {
+		u.fail(err)
+		return
+	}
+	u.commentFollow = false
+	if pinned {
+		u.animateCommentOrder(old, cm.ID)
+		u.commentsScroll.ScrollTo(0, 0, ui.Smooth)
+	} else {
+		u.animateCommentOrder(old, "")
+	}
 }
 
 // deleteComment removes a comment and offers to take it back; its pictures
@@ -1434,7 +1652,7 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 		action string
 		fn     func()
 	}{
-		{"add", func() { u.focusQuickAdd = true }},
+		{"add", func() { u.openQuickAddDialog() }},
 		{"search", func() { u.openSearchPalette() }},
 		{"settings", func() { u.openSettings() }},
 		{"activity", func() { u.openActivity() }},
@@ -1456,15 +1674,7 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 			if t == nil {
 				return
 			}
-			if u.app.Settings.ConfirmDelete {
-				u.confirmDelete = true
-				u.draftFor = ""
-				return
-			}
-			if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-				u.fail(err)
-			}
-			u.draftFor = ""
+			u.requestDeleteTodo(t.ID)
 		}},
 		{"reminder", func() {
 			t := u.app.Todo(u.app.SelectedTodo)
@@ -1490,6 +1700,14 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 			continue
 		}
 		c.OnWindowShortcut(mods, key, a.fn)
+	}
+	// Single-key shortcuts step aside while a field takes text, so Space
+	// and Enter still type, insert lines and submit in editors.
+	if !c.FocusTakesText() {
+		c.OnWindowShortcut(0, ui.KeySpace, u.toggleSelectedExpanded)
+		c.OnWindowShortcut(0, ui.KeyEnter, func() { u.completeSelectedTodo(c) })
+		c.OnWindowShortcut(0, ui.KeyDown, func() { u.moveTodoFocus(1) })
+		c.OnWindowShortcut(0, ui.KeyUp, func() { u.moveTodoFocus(-1) })
 	}
 }
 
@@ -1715,8 +1933,11 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 
 func (u *uiApp) content(c *ui.Context) {
 	u.bindShortcuts(c)
+	defer u.deleteConfirmDialog(c)
+	defer u.quickAddDialog(c)
+	defer u.imagePreviewDialog(c)
 	top := sidebar.HeaderHeight(c) + 12
-	ui.Column(c).Fill().Padding(top, 24, 0, 24).Gap(12).Children(func() {
+	ui.Column(c).Fill().Padding(top, 24, 16, 24).Gap(12).Children(func() {
 		header := ui.Row(c).AlignSelf(ui.Stretch).Gap(12)
 		header.Children(func() {
 			ui.Column(c).Gap(2).Children(func() {
@@ -1779,10 +2000,6 @@ func (u *uiApp) content(c *ui.Context) {
 					hint = u.tf("app.add_to_day", u.shortDate(u.upcomingDays()[u.upcomingDay-1]))
 				}
 				in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1).Placeholder(hint)
-				if u.focusQuickAdd {
-					in.AutoFocus()
-					u.focusQuickAdd = false
-				}
 				in.OnSubmit(u.addRootTodo)
 				in.OnShortcut(shortcutMod(), ui.KeyEnter, u.addRootTodo)
 				ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
@@ -1877,6 +2094,92 @@ func (u *uiApp) openSearchPalette() {
 	u.spotlight.dirty = true
 	u.spotlight.move = true
 	u.spotlight.focus = true
+}
+
+// quickAddState is the ⌘N quick add dialog: one title field that adds the
+// todo to the current project on Enter.
+type quickAddState struct {
+	open  bool
+	title string
+	focus bool
+}
+
+// openQuickAddDialog shows the quick add dialog with an empty field.
+func (u *uiApp) openQuickAddDialog() {
+	u.quickAdd.open = true
+	u.quickAdd.title = ""
+	u.quickAdd.focus = true
+}
+
+func (u *uiApp) closeQuickAddDialog() {
+	u.quickAdd.open = false
+	u.quickAdd.title = ""
+	u.quickAdd.focus = false
+}
+
+// submitQuickAddDialog adds the typed title to the current project and
+// closes the dialog.
+func (u *uiApp) submitQuickAddDialog() {
+	title := strings.TrimSpace(u.quickAdd.title)
+	if title == "" {
+		return
+	}
+	if err := u.addTodoTitle(title); err != nil {
+		u.fail(err)
+		return
+	}
+	u.closeQuickAddDialog()
+}
+
+// quickAddProject is the project a todo added from the quick add dialog
+// goes into, as App.AddTodo picks it.
+func (u *uiApp) quickAddProject() *domain.Project {
+	id := u.app.SelectedProject
+	if u.app.View != app.ViewProject && u.app.Settings.DefaultProject != "" {
+		id = u.app.Settings.DefaultProject
+	}
+	p := u.app.Project(id)
+	if p == nil || p.ArchivedAt != 0 {
+		return nil
+	}
+	return p
+}
+
+// quickAddDialog is the ⌘N dialog: one line to type a todo's title, Enter
+// adds it to the current project, Escape closes it.
+func (u *uiApp) quickAddDialog(c *ui.Context) {
+	if !u.quickAdd.open {
+		return
+	}
+	th := c.Theme()
+	hint := u.t("app.quick_add_hint")
+	if p := u.quickAddProject(); p != nil {
+		hint = u.tf("app.quick_add_hint_project", u.projectLabel(*p))
+	}
+	ui.DialogBase(c, &u.quickAdd.open, func(backdrop, panel ui.Element) {
+		backdrop.Background(ui.RGBA(0, 0, 0, 0.30))
+		panel.Width(560).MaxWidthPercent(100).Padding(0).Gap(0).
+			Background(th.Background).Border(1, th.Border).Radius(14).Label(u.t("app.quick_add_title"))
+		ui.Row(c).AlignSelf(ui.Stretch).Height(54).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
+			components.Icon(c, lucide.SquarePen).Size(16, 16).TextColor(th.TextMuted)
+			in := ui.TextInput(c, &u.quickAdd.title).Height(30).Grow(1).
+				Placeholder(hint).Label(u.t("app.quick_add_title"))
+			in.Background(ui.RGBA(0, 0, 0, 0)).Border(0, th.Border)
+			in.OnSubmit(u.submitQuickAddDialog)
+			in.OnTextKey(func(k ui.TextKey) bool {
+				if k.Key == ui.KeyEscape {
+					u.closeQuickAddDialog()
+					return true
+				}
+				return false
+			})
+			if u.quickAdd.focus {
+				in.AutoFocus()
+				u.quickAdd.focus = false
+			}
+			u.kbd(c, "esc")
+		})
+	})
 }
 
 // searchPalette is the Spotlight-like search: typing filters every
@@ -2287,14 +2590,35 @@ func (u *uiApp) goForward(ctx context.Context) {
 const (
 	completeDuration = 170 * time.Millisecond
 	archiveDuration  = 180 * time.Millisecond
+	deleteDuration   = 200 * time.Millisecond
 	soundUndo        = "/System/Library/Sounds/Pop.aiff"
 )
 
+// deleteProgress is how far a deleted row has faded and slid away, from 0
+// to 1.
+func deleteProgress(at time.Time) float32 {
+	p := float32(time.Since(at)) / float32(deleteDuration)
+	if p < 0 {
+		return 0
+	}
+	if p > 1 {
+		return 1
+	}
+	return p
+}
+
 // playSound plays a short system sound when the app window is shown and
-// sounds are on; previews and tests stay quiet.
+// sounds are on; previews and tests stay quiet. Decoded sounds play in
+// process at once; anything else falls back to afplay or the shell beep.
 func (u *uiApp) playSound(path string) {
 	if (u.win == nil && u.settingsWin == nil && u.manageWin == nil) || !u.app.Settings.Sound {
 		return
+	}
+	if path != "" {
+		if s := loadSound(path); s != nil {
+			go s.Play()
+			return
+		}
 	}
 	go func() {
 		if runtime.GOOS == "darwin" && path != "" {
@@ -2666,22 +2990,96 @@ func (u *uiApp) swipeState(id string) *mobile.SwipeState {
 	return st
 }
 
-func (u *uiApp) deleteFromSwipe(id string) {
-	ctx := context.Background()
-	if u.app.Settings.ConfirmDelete {
-		if err := u.app.SelectTodo(ctx, id); err != nil {
-			u.fail(err)
-		}
-		u.confirmDelete = true
-		u.draftFor = ""
+// deleteConfirmDialog shows the centered delete confirmation while
+// confirmDelete is set, as a modal alert over the window.
+func (u *uiApp) deleteConfirmDialog(c *ui.Context) {
+	if !u.confirmDelete {
 		return
 	}
-	if err := u.app.DeleteTodo(ctx, id); err != nil {
+	id := u.app.SelectedTodo
+	switch ui.AlertDialogWith(c, &u.confirmDelete,
+		u.t("app.delete_confirm_title"), u.t("app.delete_confirm_sub"),
+		ui.AlertButton{Label: u.t("app.cancel")},
+		ui.AlertButton{Label: u.t("app.delete_forever"), Destructive: true},
+	) {
+	case 1:
+		u.startDeleteTodo(id)
+	}
+}
+
+// requestDeleteTodo selects a todo and shows the delete confirmation dialog
+// when confirmations are on, or deletes it at once otherwise. The drafts
+// are synced before the dialog is shown so a selection change does not
+// clear the pending confirmation.
+func (u *uiApp) requestDeleteTodo(id string) {
+	ctx := context.Background()
+	if u.app.Settings.ConfirmDelete {
+		if u.app.SelectedTodo != id {
+			if err := u.app.SelectTodo(ctx, id); err != nil {
+				u.fail(err)
+				return
+			}
+			u.syncDrafts()
+		}
+		u.confirmDelete = true
+		return
+	}
+	u.startDeleteTodo(id)
+}
+
+// startDeleteTodo plays the eraser cue and fades the row away before it is
+// deleted. Headless tests delete at once.
+func (u *uiApp) startDeleteTodo(id string) {
+	if id == "" || u.locateTodo(id) == nil {
+		return
+	}
+	u.confirmDelete = false
+	if u.deletingID != "" {
+		prev := u.deletingID
+		u.deleteGen++
+		u.deletingID = ""
+		u.commitDelete(prev)
+	}
+	u.playEraseSound()
+	if u.win == nil {
+		u.commitDelete(id)
+		return
+	}
+	gen := u.deleteGen + 1
+	u.deleteGen = gen
+	u.deletingID = id
+	u.deletingAt = time.Now()
+	const steps = 12
+	for i := 1; i <= steps; i++ {
+		i := i
+		time.AfterFunc(deleteDuration*time.Duration(i)/steps, func() {
+			if u.win == nil {
+				return
+			}
+			u.win.Update(func() {
+				if u.deleteGen != gen {
+					return
+				}
+				if i == steps {
+					u.deletingID = ""
+					u.commitDelete(id)
+				}
+			})
+		})
+	}
+}
+
+func (u *uiApp) commitDelete(id string) {
+	delete(u.swipe, id)
+	if err := u.app.DeleteTodo(context.Background(), id); err != nil {
 		u.fail(err)
 		return
 	}
-	delete(u.swipe, id)
 	u.draftFor = ""
+}
+
+func (u *uiApp) deleteFromSwipe(id string) {
+	u.requestDeleteTodo(id)
 }
 
 // row wraps the row content in a swipe that reveals a delete action. Boards
@@ -2718,6 +3116,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	}
 	done := t.Done()
 	completing := id == u.completingID
+	deleting := id == u.deletingID
 	visualDone := done || completing
 	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
 	if u.app.View == app.ViewUpcoming && !u.boardMode {
@@ -2740,9 +3139,17 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		row.Grow(1).FillWidth()
 	}
 	row.OnClick(func() {
+		if u.deletingID == id {
+			return
+		}
 		u.openTodo(ctx, id)
 	})
-	if completing {
+	if deleting {
+		p := deleteProgress(u.deletingAt)
+		row.Opacity(1 - p)
+		row.Translate(14*p, 0)
+		row.Scale(1-0.03*p, 1-0.03*p)
+	} else if completing {
 		p := float32(time.Since(u.completingAt)) / float32(completeDuration)
 		if p < 0 {
 			p = 0
@@ -2758,7 +3165,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		row.Background(c.Theme().Surface)
 	}
 	drop := todoDropNone
-	if u.canReparentTodos() && !completing {
+	if u.canReparentTodos() && !completing && !deleting {
 		row.Drag(todoDrag{ID: id})
 		if d, over := ui.DragOver[todoDrag](row); over && u.canDropTodo(d.ID, id) {
 			drop = u.todoDropModeAt(row)
@@ -2800,13 +3207,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		u.projectSubmenu(c, m, *t)
 		m.Separator()
 		if u.applyShortcut(menuEntry(m, "delete", u.t("app.delete_task"), lucide.Trash), "delete").Danger().Chosen() {
-			if u.app.Settings.ConfirmDelete {
-				u.confirmDelete = true
-				_ = u.app.SelectTodo(ctx, id)
-				u.draftFor = ""
-			} else if err := u.app.DeleteTodo(ctx, id); err != nil {
-				u.fail(err)
-			}
+			u.requestDeleteTodo(id)
 		}
 	})
 	row.Children(func() {
@@ -2827,7 +3228,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 			box.Background(ui.RGBA(0, 0, 0, 0))
 		}
 		if box.Clicked() {
-			if completing {
+			if completing || deleting {
 				return
 			}
 			u.toggleDone(c, id)
@@ -2888,7 +3289,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 			})
 		})
 	})
-	if u.canReparentTodos() && !completing {
+	if u.canReparentTodos() && !completing && !deleting {
 		if d, dropped := ui.Drop[todoDrag](row); dropped && u.canDropTodo(d.ID, id) {
 			switch u.todoDropModeAt(row) {
 			case todoDropBefore:
@@ -2972,13 +3373,7 @@ func (u *uiApp) detail(c *ui.Context) {
 					u.projectSubmenu(c, m, *t)
 					m.Separator()
 					if u.applyShortcut(m.Item(u.t("app.delete_task")).ID("delete"), "delete").Danger().Chosen() {
-						if u.app.Settings.ConfirmDelete {
-							u.confirmDelete = true
-						} else if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-							u.fail(err)
-						} else {
-							u.draftFor = ""
-						}
+						u.requestDeleteTodo(t.ID)
 					}
 				})
 			}
@@ -3269,41 +3664,6 @@ func (u *uiApp) detail(c *ui.Context) {
 						u.focusSubtask = true
 					})
 				}
-				if u.confirmDelete {
-					danger := c.Theme().Danger
-					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(10).Gap(9).Radius(9).Background(danger.Alpha(0.07)).Border(1, danger.Alpha(0.22))
-					card.Children(func() {
-						ui.Row(c).Gap(8).AlignSelf(ui.Stretch).Children(func() {
-							bubble := ui.Column(c).Width(26).Height(26).Center().Radius(13).Background(danger.Alpha(0.14))
-							bubble.Children(func() {
-								components.Icon(c, lucide.Trash).Size(13, 13).TextColor(danger)
-							})
-							ui.Column(c).Grow(1).Gap(1).Children(func() {
-								ui.Text(c, u.t("app.delete_confirm_title")).FontSize(12).Bold()
-								ui.Text(c, u.t("app.delete_confirm_sub")).FontSize(10).TextColor(c.Theme().TextMuted)
-							})
-						})
-						ui.Row(c).Gap(6).AlignSelf(ui.End).Children(func() {
-							cancel := ui.Row(c).Height(26).Padding(0, 10).Center().Radius(6).Background(c.Theme().Surface).Border(1, c.Theme().Border).Cursor(ui.CursorPointer).Label(u.t("app.cancel"))
-							cancel.Children(func() {
-								ui.Text(c, u.t("app.cancel")).FontSize(11)
-							})
-							cancel.OnClick(func() { u.confirmDelete = false })
-							del := ui.Row(c).Height(26).Padding(0, 10).Center().Radius(6).Background(danger).Cursor(ui.CursorPointer).Label(u.t("app.delete_forever"))
-							del.Children(func() {
-								ui.Text(c, u.t("app.delete_forever")).FontSize(11).TextColor(ui.Hex("#ffffff"))
-							})
-							del.OnClick(func() {
-								u.confirmDelete = false
-								if err := u.app.DeleteTodo(ctx, t.ID); err != nil {
-									u.fail(err)
-								}
-								u.draftFor = ""
-							})
-						})
-					})
-				}
-
 				ui.Divider(c)
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 					ui.Text(c, u.t("app.comments")).FontSize(9.5).Bold().TextColor(c.Theme().TextMuted)
@@ -3315,10 +3675,44 @@ func (u *uiApp) detail(c *ui.Context) {
 						components.Icon(c, lucide.Inbox).Size(18, 18).TextColor(c.Theme().TextMuted.Alpha(0.6))
 					})
 				}
+				reorderable := len(u.pinnedComments()) > 1
 				for _, cm := range u.app.Comments {
 					editing := u.commentEditID == cm.ID
-					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Background(c.Theme().Surface).Radius(8).Border(1, c.Theme().Border)
+					card := ui.Column(c).AlignSelf(ui.Stretch).Padding(9).Gap(5).Radius(8)
+					if cm.PinnedAt > 0 {
+						card.Background(c.Theme().Accent.Alpha(0.05))
+						card.Border(1, c.Theme().Accent.Alpha(0.30))
+					} else {
+						card.Background(c.Theme().Surface)
+						card.Border(1, c.Theme().Border)
+					}
+					if offset, pulse, ok := u.commentSlideAt(cm.ID); ok {
+						card.Translate(0, offset)
+						if pulse > 0 {
+							card.Background(c.Theme().Accent.Alpha(0.05 + 0.14*pulse))
+							card.Border(1, c.Theme().Accent.Alpha(0.30+0.50*pulse))
+						}
+					}
+					dropOver := false
+					dropAfter := false
+					if cm.PinnedAt > 0 && reorderable && !editing {
+						if d, over := ui.DragOver[commentDrag](card); over && d.ID != cm.ID && u.commentPinned(d.ID) {
+							dropOver = true
+							dropAfter = u.commentDropAfter(card)
+						}
+					}
+					if dropOver {
+						card.Border(1.5, c.Theme().Accent.Alpha(0.65))
+						u.dropLine(c, card, dropAfter)
+					}
 					card.PopoverMenu(func(m *ui.Menu) {
+						if cm.PinnedAt > 0 {
+							if menuEntry(m, "pin", u.t("app.unpin_comment"), lucide.PinOff).Chosen() {
+								u.toggleCommentPin(c, cm)
+							}
+						} else if menuEntry(m, "pin", u.t("app.pin_comment"), lucide.Pin).Chosen() {
+							u.toggleCommentPin(c, cm)
+						}
 						if menuEntry(m, "copy", u.t("app.copy_comment"), lucide.Copy).Chosen() {
 							u.copyComment(c, cm)
 						}
@@ -3332,9 +3726,32 @@ func (u *uiApp) detail(c *ui.Context) {
 					card.Children(func() {
 						head := ui.Row(c).AlignSelf(ui.Stretch).Gap(1)
 						head.Children(func() {
+							if cm.PinnedAt > 0 && reorderable && !editing {
+								grip := ui.Column(c).Width(16).Height(18).Center().Radius(4).
+									Label(u.t("app.reorder_comment")).Role(ui.RoleButton).Cursor(ui.CursorGrab)
+								grip.Children(func() {
+									components.Icon(c, lucide.GripVertical).Size(12, 12).TextColor(c.Theme().TextMuted.Alpha(0.75))
+								})
+								grip.Drag(commentDrag{ID: cm.ID})
+								if grip.Dragging() {
+									card.Opacity(0.45)
+								}
+							}
+							if cm.PinnedAt > 0 {
+								components.Icon(c, lucide.Pin).Size(10, 10).TextColor(c.Theme().Accent)
+							}
 							ui.Text(c, u.date(time.UnixMicro(cm.CreatedAt))).FontSize(9.5).TextColor(c.Theme().TextMuted)
 							ui.Spacer(c)
 							if !editing {
+								pinIcon := lucide.Pin
+								pinLabel := u.t("app.pin_comment")
+								if cm.PinnedAt > 0 {
+									pinIcon = lucide.PinOff
+									pinLabel = u.t("app.unpin_comment")
+								}
+								if u.commentActionIcon(c, pinIcon, pinLabel, cm.PinnedAt > 0).Clicked() {
+									u.toggleCommentPin(c, cm)
+								}
 								if u.commentIcon(c, lucide.Copy, u.t("app.copy_comment")).Clicked() {
 									u.copyComment(c, cm)
 								}
@@ -3367,9 +3784,15 @@ func (u *uiApp) detail(c *ui.Context) {
 							}).OnShortcut(shortcutMod(), ui.KeyEnter, u.saveCommentEdit).
 								OnShortcut(0, ui.KeyEscape, u.cancelCommentEdit)
 						} else {
-							markdown.View(c, blockImages(cm.BodyMD), &u.md)
+							u.commentMarkdownView(c, cm.BodyMD)
 						}
 					})
+					if cm.PinnedAt > 0 && reorderable && !editing {
+						if d, dropped := ui.Drop[commentDrag](card); dropped && d.ID != cm.ID && u.commentPinned(d.ID) {
+							u.dropPinnedComment(d.ID, cm.ID, u.commentDropAfter(card))
+						}
+					}
+					u.recordCommentBounds(cm.ID, card)
 				}
 			})
 		})
@@ -3465,7 +3888,15 @@ func main() {
 		u.md.LoadImage = u.loadImage
 		u.list.MoveAnimation = &ui.Snappy
 		u.projectList.MoveAnimation = &ui.Snappy
+		u.preloadAppSounds()
 		u.applyTheme()
+		disableUpdaterAutoChecks()
+		onUpdaterChange(func() {
+			u.syncPluginUpdate()
+			if u.settingsWin != nil {
+				u.settingsWin.Invalidate()
+			}
+		})
 
 		shell := sidebar.NewShell(sidebar.ShellOptions{
 			Title:         "Mallowen",
@@ -3480,6 +3911,7 @@ func main() {
 			LeftMinWidth:  210,
 			LeftMaxWidth:  280,
 			Left:          u.left,
+			LeftLeading:   u.leftLeadingHeader,
 			Content:       u.content,
 			Right:         u.detail,
 			RightWidth:    360,
@@ -3489,7 +3921,17 @@ func main() {
 		u.shell = shell
 		win = shell.Window()
 		u.win = win
+		if mygo.IsDev() {
+			if v := strings.TrimSpace(os.Getenv("MALLOWEN_UPDATE_PREVIEW")); v != "" {
+				u.setUpdateAvailable(v)
+			}
+		}
 		u.refreshPending()
+		var lastCheck time.Time
+		if u.app.Settings.LastUpdateCheck > 0 {
+			lastCheck = time.UnixMicro(u.app.Settings.LastUpdateCheck)
+		}
+		u.scheduleUpdateCheck(nextUpdateCheckDelay(lastCheck, time.Now()))
 		if u.app.Settings.SyncURL != "" {
 			go func() {
 				token, err := u.loadSyncToken()
@@ -3539,6 +3981,7 @@ func main() {
 		}
 		win.OnClosed(func() {
 			close(stopSyncWatch)
+			u.stopUpdateCheck()
 			if u.syncTimer != nil {
 				u.syncTimer.Stop()
 			}
@@ -3549,6 +3992,7 @@ func main() {
 			mygo.App.Quit()
 		})
 	})
+	installUpdater()
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
 	}

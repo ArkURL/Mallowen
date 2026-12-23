@@ -464,6 +464,9 @@ func (a *App) SetTitle(ctx context.Context, id, title string) error {
 	return a.Reload(ctx)
 }
 
+// SetDone completes or restores a todo and its whole subtree: completing a
+// parent completes every unfinished descendant with it, so none of them is
+// left behind as a stray root, and restoring brings them back.
 func (a *App) SetDone(ctx context.Context, id string, done bool) error {
 	status := 0
 	var completed int64
@@ -471,13 +474,66 @@ func (a *App) SetDone(ctx context.Context, id string, done bool) error {
 		status = 1
 		completed = time.Now().UnixMicro()
 	}
-	if err := a.store.UpdateTodo(ctx, id, "status", status); err != nil {
-		return err
+	todos := make(map[string]domain.Todo, len(a.AllTodos))
+	for _, t := range a.AllTodos {
+		todos[t.ID] = t
 	}
-	if err := a.store.UpdateTodo(ctx, id, "completed_at", completed); err != nil {
-		return err
+	parentCompleted := todos[id].CompletedAt
+	ids := append([]string{id}, a.descendantIDs(id)...)
+	for _, tid := range ids {
+		t, ok := todos[tid]
+		if !ok || t.DeletedAt != 0 {
+			continue
+		}
+		if done {
+			if t.Status == 1 {
+				continue
+			}
+		} else {
+			if t.Status == 0 {
+				continue
+			}
+			// Only restore children that were completed with the parent,
+			// leaving ones completed on their own done.
+			if tid != id && t.CompletedAt != parentCompleted {
+				continue
+			}
+		}
+		if err := a.store.UpdateTodo(ctx, tid, "status", status); err != nil {
+			return err
+		}
+		if err := a.store.UpdateTodo(ctx, tid, "completed_at", completed); err != nil {
+			return err
+		}
 	}
 	return a.Reload(ctx)
+}
+
+// descendantIDs returns the ids of every todo below id, breadth first.
+func (a *App) descendantIDs(id string) []string {
+	children := make(map[string][]string)
+	for _, t := range a.AllTodos {
+		if t.DeletedAt != 0 || t.ParentID == "" {
+			continue
+		}
+		children[t.ParentID] = append(children[t.ParentID], t.ID)
+	}
+	seen := map[string]bool{id: true}
+	queue := []string{id}
+	var out []string
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, child := range children[cur] {
+			if seen[child] {
+				continue
+			}
+			seen[child] = true
+			out = append(out, child)
+			queue = append(queue, child)
+		}
+	}
+	return out
 }
 
 func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {
@@ -536,6 +592,30 @@ func (a *App) DeleteComment(ctx context.Context, id string) error {
 	if err := a.store.DeleteComment(ctx, id); err != nil {
 		return err
 	}
+	return a.Reload(ctx)
+}
+
+// SetCommentPinned pins a comment to the top of its task's comments, or
+// unpins it.
+func (a *App) SetCommentPinned(ctx context.Context, id string, pinned bool) error {
+	var at int64
+	if pinned {
+		at = time.Now().UnixMicro()
+	}
+	if err := a.store.SetCommentPinned(ctx, id, at); err != nil {
+		return err
+	}
+	a.Status = ""
+	return a.Reload(ctx)
+}
+
+// ReorderPinnedComments moves a todo's pinned comments into the order of
+// ids, highest first.
+func (a *App) ReorderPinnedComments(ctx context.Context, todoID string, ids []string) error {
+	if err := a.store.ReorderPinnedComments(ctx, todoID, ids); err != nil {
+		return err
+	}
+	a.Status = ""
 	return a.Reload(ctx)
 }
 

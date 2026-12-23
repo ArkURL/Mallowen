@@ -7,7 +7,7 @@ func TestDefaultsAndPartialLoad(t *testing.T) {
 	if d.Theme != "system" || d.Accent != "jade" || d.StartView != "today" {
 		t.Fatalf("unexpected defaults: %+v", d)
 	}
-	if !d.Notifications || !d.ConfirmDelete || !d.ShowCounts || !d.ShowProjectColors {
+	if !d.Notifications || !d.ConfirmDelete || !d.ShowCounts || !d.ShowProjectColors || !d.ParseTitleDates || !d.AutoCheckUpdates {
 		t.Fatalf("display defaults: %+v", d)
 	}
 	if !d.Sound || d.CompleteSound != "tink" {
@@ -23,6 +23,18 @@ func TestDefaultsAndPartialLoad(t *testing.T) {
 	custom := Load("{\"complete_sound\":\"glass\"}")
 	if custom.CompleteSound != "glass" {
 		t.Fatalf("complete sound not loaded: %+v", custom)
+	}
+	off := Load("{\"parse_title_dates\":false}")
+	if off.ParseTitleDates {
+		t.Fatalf("parse title dates not loaded: %+v", off)
+	}
+	noUpdates := Load("{\"auto_check_updates\":false}")
+	if noUpdates.AutoCheckUpdates {
+		t.Fatalf("auto check updates not loaded: %+v", noUpdates)
+	}
+	last := Load("{\"last_update_check\":12345}")
+	if last.LastUpdateCheck != 12345 {
+		t.Fatalf("last update check not loaded: %+v", last)
 	}
 }
 

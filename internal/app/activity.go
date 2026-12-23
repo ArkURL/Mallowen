@@ -148,6 +148,9 @@ func activityFor(op domain.Op, todos, todoProjects, projects, comments, reminder
 			return Activity{}, false
 		}
 	case "comment":
+		if op.Field == "pinned_at" {
+			return Activity{}, false
+		}
 		act.Kind = ActivityComment
 		if op.Field == "deleted_at" {
 			act.Kind = ActivityCommentDelete

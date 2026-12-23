@@ -40,6 +40,7 @@ type Comment struct {
 	ID        string
 	TodoID    string
 	BodyMD    string
+	PinnedAt  int64
 	CreatedAt int64
 	UpdatedAt int64
 	DeletedAt int64

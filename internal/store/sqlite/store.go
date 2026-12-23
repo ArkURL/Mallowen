@@ -80,6 +80,7 @@ type migration struct {
 var migrations = []migration{
 	{version: 1, apply: migrateV1},
 	{version: 2, apply: migrateV2},
+	{version: 3, apply: migrateV3},
 }
 
 func latestSchemaVersion() int {
@@ -208,6 +209,27 @@ func migrateV2(ctx context.Context, s *Store) error {
 		"CREATE INDEX IF NOT EXISTS conflict_entity ON conflict(entity, entity_id, dismissed_at)",
 	} {
 		if _, err := s.db.Execute(ctx, stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// migrateV3 adds pinned comments.
+func migrateV3(ctx context.Context, s *Store) error {
+	rows, err := s.db.Query(ctx, "PRAGMA table_info(comment)")
+	if err != nil {
+		return err
+	}
+	hasPinned := false
+	for _, r := range rows.Values {
+		if len(r) > 1 && asString(r[1]) == "pinned_at" {
+			hasPinned = true
+			break
+		}
+	}
+	if !hasPinned {
+		if _, err := s.db.Execute(ctx, "ALTER TABLE comment ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 	}
@@ -847,7 +869,7 @@ func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 
 // ListAllComments returns every live comment, oldest first.
 func (s *Store) ListAllComments(ctx context.Context) ([]domain.Comment, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, created_at, updated_at
+	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, pinned_at, created_at, updated_at
 		FROM comment WHERE deleted_at = 0 ORDER BY todo_id, created_at`)
 	if err != nil {
 		return nil, err
@@ -855,8 +877,8 @@ func (s *Store) ListAllComments(ctx context.Context) ([]domain.Comment, error) {
 	out := make([]domain.Comment, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		out = append(out, domain.Comment{
-			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]),
-			CreatedAt: asInt(r[3]), UpdatedAt: asInt(r[4]),
+			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]), PinnedAt: asInt(r[3]),
+			CreatedAt: asInt(r[4]), UpdatedAt: asInt(r[5]),
 		})
 	}
 	return out, nil
@@ -1043,8 +1065,8 @@ func (s *Store) ReplaceAll(ctx context.Context, projects []domain.Project, todos
 	}
 	for _, c := range comments {
 		stmts = append(stmts, mysqlite.Statement{
-			SQL:  "INSERT INTO comment(id, todo_id, body_md, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?)",
-			Args: []any{c.ID, c.TodoID, c.BodyMD, c.CreatedAt, c.UpdatedAt, c.DeletedAt},
+			SQL:  "INSERT INTO comment(id, todo_id, body_md, pinned_at, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+			Args: []any{c.ID, c.TodoID, c.BodyMD, c.PinnedAt, c.CreatedAt, c.UpdatedAt, c.DeletedAt},
 		})
 	}
 	for _, r := range reminders {
@@ -1083,16 +1105,17 @@ func (s *Store) BackupTo(ctx context.Context, path string) error {
 }
 
 func (s *Store) ListComments(ctx context.Context, todoID string) ([]domain.Comment, error) {
-	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, created_at, updated_at
-		FROM comment WHERE todo_id = ? AND deleted_at = 0 ORDER BY created_at`, todoID)
+	rows, err := s.db.Query(ctx, `SELECT id, todo_id, body_md, pinned_at, created_at, updated_at
+		FROM comment WHERE todo_id = ? AND deleted_at = 0
+		ORDER BY (pinned_at > 0) DESC, pinned_at DESC, created_at`, todoID)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]domain.Comment, 0, len(rows.Values))
 	for _, r := range rows.Values {
 		out = append(out, domain.Comment{
-			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]),
-			CreatedAt: asInt(r[3]), UpdatedAt: asInt(r[4]),
+			ID: asString(r[0]), TodoID: asString(r[1]), BodyMD: asString(r[2]), PinnedAt: asInt(r[3]),
+			CreatedAt: asInt(r[4]), UpdatedAt: asInt(r[5]),
 		})
 	}
 	return out, nil
@@ -1109,8 +1132,8 @@ func (s *Store) AddComment(ctx context.Context, todoID, bodyMD string) (domain.C
 		CreatedAt: now, UpdatedAt: now,
 	}
 	stmts := []mysqlite.Statement{{
-		SQL:  "INSERT INTO comment(id, todo_id, body_md, created_at, updated_at) VALUES(?, ?, ?, ?, ?)",
-		Args: []any{c.ID, c.TodoID, c.BodyMD, c.CreatedAt, c.UpdatedAt},
+		SQL:  "INSERT INTO comment(id, todo_id, body_md, pinned_at, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?)",
+		Args: []any{c.ID, c.TodoID, c.BodyMD, c.PinnedAt, c.CreatedAt, c.UpdatedAt},
 	}}
 	stmts = append(stmts, s.record("comment", c.ID, "created", c)...)
 	if _, err := s.db.Transaction(ctx, stmts); err != nil {
@@ -1132,6 +1155,79 @@ func (s *Store) UpdateComment(ctx context.Context, id, bodyMD string) error {
 	}}
 	stmts = append(stmts, s.record("comment", id, "body_md", bodyMD)...)
 	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// SetCommentPinned sets or clears a comment's pin timestamp. A non-zero
+// value pins the comment to the top; zero unpins it.
+func (s *Store) SetCommentPinned(ctx context.Context, id string, pinnedAt int64) error {
+	now := time.Now().UnixMicro()
+	stmts := []mysqlite.Statement{{
+		SQL:  "UPDATE comment SET pinned_at = ?, updated_at = ? WHERE id = ?",
+		Args: []any{pinnedAt, now, id},
+	}}
+	stmts = append(stmts, s.record("comment", id, "pinned_at", pinnedAt)...)
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
+// ReorderPinnedComments sets the order of a todo's pinned comments, highest
+// first. Pinned comments not named in ids keep their place after those named.
+// The order is kept in pinned_at (larger sorts first), so it syncs through
+// the existing pinned_at field.
+func (s *Store) ReorderPinnedComments(ctx context.Context, todoID string, ids []string) error {
+	rows, err := s.db.Query(ctx, `SELECT id, pinned_at FROM comment
+		WHERE todo_id = ? AND deleted_at = 0 AND pinned_at > 0
+		ORDER BY pinned_at DESC, created_at`, todoID)
+	if err != nil {
+		return err
+	}
+	if len(rows.Values) == 0 {
+		return nil
+	}
+	pinned := make(map[string]int64, len(rows.Values))
+	order := make([]string, 0, len(rows.Values))
+	seen := make(map[string]bool, len(rows.Values))
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		pinned[id] = asInt(r[1])
+	}
+	for _, id := range ids {
+		if _, ok := pinned[id]; ok && !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	for _, r := range rows.Values {
+		id := asString(r[0])
+		if !seen[id] {
+			seen[id] = true
+			order = append(order, id)
+		}
+	}
+	now := time.Now().UnixMicro()
+	base := now
+	for _, at := range pinned {
+		if at > base {
+			base = at
+		}
+	}
+	stmts := make([]mysqlite.Statement, 0, len(order)*2)
+	for i, id := range order {
+		at := base - int64(i)
+		if pinned[id] == at {
+			continue
+		}
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE comment SET pinned_at = ?, updated_at = ? WHERE id = ?",
+			Args: []any{at, now, id},
+		})
+		stmts = append(stmts, s.record("comment", id, "pinned_at", at)...)
+	}
+	if len(stmts) == 0 {
+		return nil
+	}
+	_, err = s.db.Transaction(ctx, stmts)
 	return err
 }
 

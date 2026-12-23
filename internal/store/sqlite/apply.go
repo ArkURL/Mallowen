@@ -27,7 +27,7 @@ var remoteFields = map[string]map[string]string{
 		"archived_at": "archived_at", "deleted_at": "deleted_at",
 	},
 	"comment": {
-		"body_md": "body_md", "deleted_at": "deleted_at",
+		"body_md": "body_md", "pinned_at": "pinned_at", "deleted_at": "deleted_at",
 	},
 	"reminder": {
 		"fire_at": "fire_at", "timezone": "timezone", "channels": "channels",
@@ -231,8 +231,8 @@ func createdStatements(o domain.Op) ([]mysqlite.Statement, error) {
 			c.ID = o.EntityID
 		}
 		stmt = mysqlite.Statement{
-			SQL:  "INSERT INTO comment(id, todo_id, body_md, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
-			Args: []any{c.ID, c.TodoID, c.BodyMD, c.CreatedAt, c.UpdatedAt, c.DeletedAt},
+			SQL:  "INSERT INTO comment(id, todo_id, body_md, pinned_at, created_at, updated_at, deleted_at) VALUES(?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING",
+			Args: []any{c.ID, c.TodoID, c.BodyMD, c.PinnedAt, c.CreatedAt, c.UpdatedAt, c.DeletedAt},
 		}
 	case "reminder":
 		var r domain.Reminder

@@ -20,5 +20,9 @@
   "macos": {
     "minimumSystemVersion": "13.0"
   },
-  "main": "./cmd/mallowen"
+  "main": "./cmd/mallowen",
+  "updates": {
+    "publicKey": "WXGOXPyz/oVraPm76A3DslFj/aDgVHFz6D6m8ci+3o4=",
+    "github": "ArkURL/Mallowen"
+  }
 }
