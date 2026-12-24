@@ -1258,6 +1258,24 @@ func (s *Store) DeleteComment(ctx context.Context, id string) error {
 // operations and sync bookkeeping do not change it.
 func (s *Store) Changes() uint64 { return s.changes.Load() }
 
+// SchemaVersion returns the database schema version.
+func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
+	return s.schemaVersion(ctx)
+}
+
+// DataVersion returns SQLite's PRAGMA data_version, which changes when
+// another connection commits to the same database file.
+func (s *Store) DataVersion(ctx context.Context) (int64, error) {
+	rows, err := s.db.Query(ctx, "PRAGMA data_version")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return asInt(rows.Values[0][0]), nil
+}
+
 func (s *Store) record(entity, entityID, field string, value any) []mysqlite.Statement {
 	s.changes.Add(1)
 	hlc := s.clock.Now()

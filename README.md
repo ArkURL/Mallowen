@@ -143,7 +143,7 @@ go tool mygo native check internal/reminders/localnotify
 - [x] 本地提醒与系统通知
 - [x] 搜索、快速添加、撤销
 - [x] 自托管同步服务（含端到端加密与设备配对）
-- [ ] MCP 与 AI 辅助
+- [x] CLI、Skill 与 MCP 接入（见 [docs/agent-cli.md](docs/agent-cli.md)）
 - [ ] Android 客户端
 
 ## 同步文档

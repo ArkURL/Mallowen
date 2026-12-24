@@ -1,6 +1,8 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-23。最近已提交 `71ac132`（同步设置 UX、中英双语 `docs/sync-guide.md`、应用内图标、设置窗口 1040 与配色卡片一行、提醒 `todoByID` 修复、错误本地化）。
+> 更新于 2026-12-24。
+>
+> 2026-12-24 修复/优化：1) 评论输入框内 Cmd+Backspace 不再触发删除 todo——`bindShortcuts` 在 `c.FocusTakesText()` 时不注册 `delete` 窗口快捷键，让富文本编辑器按默认行为删除行内文本；2) 分组看板保持大纲父子关系——`tagGroups` 按树前序排列组内 todo，`boardVisibleIDs` 遵循 `outline.Open` 折叠状态，`rowBody` 在 `boardMode` 下同样走 `outlineRow`（显示箭头、按组内相对深度缩进，`todoDepthIn`）；看板列宽固定 250，缩进用 `boardIndentStep=14` 并封顶 `boardMaxIndentDepth=5`，避免深层子任务被挤出列外无法显示/点击；3) 评论区（新评论与编辑评论）按 Esc 取消/退出后调用 `focusSelectedTodoRow`，把焦点移回当前选中的 todo 行（行外层 `.Focusable().TabStop(false).FocusRing(false)`，行点击事件移到内部 content 上以免抢占键盘 Space/Enter）。测试 `cmd/mallowen/comment_input_test.go`、`cmd/mallowen/board_tree_test.go`。最近已提交 `71ac132`（同步设置 UX、中英双语 `docs/sync-guide.md`、应用内图标、设置窗口 1040 与配色卡片一行、提醒 `todoByID` 修复、错误本地化）。
 >
 > 当前未提交进度：Cloudflare relay 已完成并通过全部验证——设计文档 `docs/cloudflare-relay.md`、`cloudflare-relay/` 实现与 `tests/`（10 个测试文件、66 个 Vitest 用例，`@cloudflare/vitest-plugin`）、`internal/app/cloudflare_integration_test.go`（环境变量门控的 Go 集成测试）和 `cloudflare-relay/scripts/local-integration.sh`（`wrangler dev` 一键联调，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。`npm run typecheck`、`npm test` 与本地联调均通过；`wrangler` 已升级到 `^4.175.0`，`compatibility_date` 为 `2026-12-01`（workerd `1.20261210.1`）。**剩余**：补部署 README、提交未提交的文档与实现。`README.md`、`README.en.md`、`docs/sync-guide.md` 已加入 Cloudflare relay 文档链接（未提交）。
 >
@@ -51,6 +53,10 @@
 > - 评论 Markdown 渲染：richtext 编辑器会把输入的 Markdown 标点转义保存（`**bold**` → `\*\*bold\*\*`），`commentMarkdown`/`unescapeMarkdown` 在 `submitComment` 和 `saveCommentEdit` 保存前还原（跳过 code span/code block），评论输入框提示补充「支持 Markdown」。测试 `TestCommentTypedMarkdownRenders`。
 > 2026-12-23 滚动条遮挡优化：主内容区各 todo 滚动容器（已完成列表、Upcoming 滚动区、平铺 List、项目/收件箱 Outline、看板列内 Scroll）增加右侧 12 DIP padding，为 mygo 覆盖式滚动条（约 9 DIP）留出独立槽位，避免滚动条压在 todo 行背景/卡片上；与详情评论区的 `Padding(0, 12, 0, 0)` 保持一致。
 > 2026-12-23 新增 todo 优先级：`App.SetPriority`（0 无 / 1 低 / 2 中 / 3 高，校验范围并写 `priority` op）；`App.AddTodo` 套用 `Settings.DefaultPriority`（默认 0），设置 → 行为页新增「默认优先级」下拉；`cmd/mallowen/priority.go` 提供 `priorityChip`（列表行 meta 徽章，高=危险色/中=警告色/低=次要色）、详情面板 `prioritySelect` 下拉、行右键与详情「更多」的 `prioritySubmenu`；冲突提示中 priority 显示本地化名称。测试 `internal/app/priority_test.go`、`cmd/mallowen/priority_test.go`，并更新菜单测试期望。
+>
+> 2026-12-24 本地 Agent / CLI / Skill 接入：新增 `cmd/mallowen-cli`（子命令 `doctor`、`projects`、`todos`、`comments`、`search`、`mcp`、`mcp-config`、`skill`；支持 `--data-dir`/`--dev`/`--json`）与 `internal/agentapi`（复用 `sqlite.Store` + `app.App`，读写同一份 DB 与 op log；`ServeMCP` 提供 stdio JSON-RPC 2.0 MCP server，工具 `list_todos`/`get_todo`/`add_todo`/`update_todo`/`complete_todo`/`reopen_todo`/`list_projects`/`add_comment`/`search_todos`）；`skills/mallowen/SKILL.md` 通过 `skills` 包嵌入，`mallowen-cli skill install` 安装到 agent skills 目录。桌面端 `Store.DataVersion`（`PRAGMA data_version`）+ `uiApp.watchExternalChanges` 检测 CLI 等外部进程写入后自动 `Reload` 并 `scheduleSync`。文档 `docs/agent-cli.md`，测试 `internal/agentapi/*_test.go`、`cmd/mallowen-cli/main_test.go`、`internal/store/sqlite/dataversion_test.go`、`cmd/mallowen/external_change_test.go`。
+>
+> 2026-12-24 设置 → Agent 页面：`cmd/mallowen/agent_settings.go` 新增 `settingsAgent`（侧栏 `agent`，`Bot` 图标），展示 CLI 状态与「安装命令行工具」按钮、Skill 安装命令、发送给 Agent 的提示词、MCP 配置命令、常用命令与文档链接，命令块带复制按钮（`c.WriteClipboard` + `status.copied` toast）。CLI 不打包进 App：安装按钮在正式版下载 `https://github.com/ArkURL/Mallowen/releases/latest/download/mallowen-cli-<os>-<arch>` 到 `~/.local/bin/mallowen-cli`（`MALLOWEN_CLI_URL`/`MALLOWEN_CLI_SOURCE` 可覆盖），Dev 构建优先从当前仓库 `go build ./cmd/mallowen-cli`。测试 `cmd/mallowen/agent_settings_test.go`。页面使用自定义卡片 + 图标徽章 + 复制按钮；标题/说明与 Agent 提示词用 `markdown.View`（紧凑主题）渲染，命令块使用 Menlo 等宽字体。
 ## 1. 项目一句话
 
 Mallowen 是一个本地优先的 macOS Todo 应用：Go 编写，界面用 mygo 原生绘制，UI 组件来自 onevra，数据存在本地 SQLite。写入通过字段级 op 记录，客户端之间通过自托管 relay 同步。

@@ -144,7 +144,7 @@ go tool mygo native check internal/reminders/localnotify
 - [x] Local reminders and system notifications
 - [x] Search, quick add, undo
 - [x] Self-hosted sync service (with end-to-end encryption and device pairing)
-- [ ] MCP and AI assistance
+- [x] CLI, Skill and MCP access (see [docs/agent-cli.md](docs/agent-cli.md))
 - [ ] Android client
 
 ## Sync documentation

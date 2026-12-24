@@ -33,3 +33,6 @@
 
 # machine-local agent notes (also listed in .git/info/exclude)
 AGENTS.local.md
+
+# CLI binary built from ./cmd/mallowen-cli
+/mallowen-cli

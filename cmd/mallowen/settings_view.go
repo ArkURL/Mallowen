@@ -118,6 +118,7 @@ func (u *uiApp) settingsView(c *ui.Context) {
 			u.settingsNav(c, "notifications", lucide.Bell, u.t("settings.notifications"))
 			u.settingsNav(c, "behavior", lucide.SlidersHorizontal, u.t("settings.behavior"))
 			u.settingsNav(c, "sync", lucide.Cloud, u.t("settings.sync"))
+			u.settingsNav(c, "agent", lucide.Bot, u.t("settings.agent"))
 			u.settingsNav(c, "shortcuts", lucide.Keyboard, u.t("settings.shortcuts"))
 			u.settingsNav(c, "data", lucide.Database, u.t("settings.data"))
 			u.settingsNav(c, "about", lucide.Info, u.t("settings.about"))
@@ -139,6 +140,8 @@ func (u *uiApp) settingsView(c *ui.Context) {
 					u.settingsBehavior(c)
 				case "sync":
 					u.settingsSync(c)
+				case "agent":
+					u.settingsAgent(c)
 				case "shortcuts":
 					u.settingsShortcuts(c)
 				case "data":

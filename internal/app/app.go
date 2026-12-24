@@ -686,6 +686,12 @@ func (a *App) UpdateSettings(ctx context.Context, s settings.Settings) error {
 // can debounce a sync after edits.
 func (a *App) Changes() uint64 { return a.store.Changes() }
 
+// DataVersion reports the store's SQLite data_version, used to notice
+// writes made by another process such as mallowen-cli.
+func (a *App) DataVersion(ctx context.Context) (int64, error) {
+	return a.store.DataVersion(ctx)
+}
+
 // PendingCount reports how many local operations have not reached the relay.
 func (a *App) PendingCount(ctx context.Context) (int, error) {
 	return a.store.PendingOpCount(ctx)

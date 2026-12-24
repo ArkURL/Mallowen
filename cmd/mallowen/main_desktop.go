@@ -131,8 +131,13 @@ type uiApp struct {
 	projectColorDrafts map[string]*ui.Color
 	groupByTag         bool
 	boardMode          bool
+	boardGroup         map[string]bool
+	focusTodoRow       bool
 	subtaskOpen        bool
 	confirmDelete      bool
+	agentInstalling    bool
+	agentInstallErr    string
+	agentSkillTarget   string
 	settingsSection    string
 	navBack            []string
 	navForward         []string
@@ -844,10 +849,16 @@ func (u *uiApp) submitComment(todoID string) {
 
 // commentEditorOptions is the composer's and an edit's editor: pasting a
 // picture stores it and draws it, and other pastes stay the editor's.
-func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string) richtext.EditorOptions {
+func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string, onEscape func()) richtext.EditorOptions {
 	return richtext.EditorOptions{
 		Placeholder: placeholder,
 		OnKey: func(key ui.Key, mods ui.Modifiers) bool {
+			if key == ui.KeyEscape && mods == 0 {
+				if onEscape != nil {
+					onEscape()
+				}
+				return true
+			}
 			if key == ui.KeyV && (mods == shortcutMod() || mods == shortcutMod()|ui.Shift) {
 				return u.pasteImage(doc)
 			}
@@ -862,10 +873,28 @@ func (u *uiApp) commentEditorOptions(doc *richtext.Document, placeholder string)
 	}
 }
 
+// rowHasChildren reports whether a row should show an outline arrow. In
+// the grouped board only children in the same tag group count.
+func (u *uiApp) rowHasChildren(id string) bool {
+	children := u.app.Children(id)
+	if len(children) == 0 {
+		return false
+	}
+	if !u.boardMode {
+		return true
+	}
+	for _, child := range children {
+		if u.boardGroup[child] {
+			return true
+		}
+	}
+	return false
+}
+
 // outlineArrow draws the open and close arrow at the start of an outline
 // row, or the room for it, so rows of a level line up.
 func (u *uiApp) outlineArrow(c *ui.Context, id string) {
-	if u.app.Children(id) == nil {
+	if !u.rowHasChildren(id) {
 		return
 	}
 	slot := ui.Column(c).Width(16).Height(16).Center().Radius(4)
@@ -934,7 +963,7 @@ func (u *uiApp) visibleTodoIDs() []string {
 			groups := u.tagGroups()
 			out := make([]string, 0, len(u.app.Todos))
 			for _, g := range groups {
-				out = append(out, g.ids...)
+				out = append(out, u.boardVisibleIDs(g.ids)...)
 			}
 			return out
 		}
@@ -956,6 +985,18 @@ func (u *uiApp) visibleTodoIDs() []string {
 			out = append(out, t.ID)
 		}
 		return out
+	}
+}
+
+// focusSelectedTodoRow gives the keyboard focus back to the selected todo's
+// row, so single-key shortcuts work again after leaving a comment editor.
+func (u *uiApp) focusSelectedTodoRow() {
+	if u.app.SelectedTodo == "" {
+		return
+	}
+	u.focusTodoRow = true
+	if u.win != nil {
+		u.win.Invalidate()
 	}
 }
 
@@ -1027,6 +1068,16 @@ func (u *uiApp) completeSelectedTodo(c *ui.Context) {
 func (u *uiApp) todoDepth(id string) int {
 	depth := 0
 	for t := u.locateTodo(id); t != nil && t.ParentID != "" && depth < 32; depth++ {
+		t = u.locateTodo(t.ParentID)
+	}
+	return depth
+}
+
+// todoDepthIn counts the parents of a todo that are in set, for a grouped
+// column's indent relative to the group's own roots.
+func (u *uiApp) todoDepthIn(id string, set map[string]bool) int {
+	depth := 0
+	for t := u.locateTodo(id); t != nil && t.ParentID != "" && set[t.ParentID] && depth < 32; depth++ {
 		t = u.locateTodo(t.ParentID)
 	}
 	return depth
@@ -1695,6 +1746,10 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 		}},
 	}
 	for _, a := range actions {
+		if a.action == "delete" && c.FocusTakesText() {
+			// Cmd+Backspace in a text field deletes text, not the selected todo.
+			continue
+		}
 		mods, key, ok := shortcuts.Parse(u.app.Settings.Shortcuts[a.action])
 		if !ok {
 			continue
@@ -2881,22 +2936,97 @@ func (u *uiApp) tagGroups() []tagGroup {
 		byID[t.ID] = t
 	}
 	cache := make(map[string]string, len(u.app.Todos))
-	byTag := make(map[string][]string)
+	tagOf := make(map[string]string, len(u.app.Todos))
+	members := make(map[string]map[string]bool)
 	for _, t := range u.app.Todos {
 		tag := u.groupTag(t.ID, byID, cache, 0)
-		byTag[tag] = append(byTag[tag], t.ID)
+		tagOf[t.ID] = tag
+		if members[tag] == nil {
+			members[tag] = make(map[string]bool)
+		}
+		members[tag][t.ID] = true
 	}
-	out := make([]tagGroup, 0, len(byTag))
+	// Order each group as a tree: a todo comes after its parent in the
+	// same group, with its own children below it, as in the outline.
+	orderGroup := func(tag string) []string {
+		set := members[tag]
+		if len(set) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(set))
+		seen := make(map[string]bool, len(set))
+		var walk func(id string)
+		walk = func(id string) {
+			if seen[id] || !set[id] {
+				return
+			}
+			seen[id] = true
+			out = append(out, id)
+			for _, child := range u.app.Children(id) {
+				walk(child)
+			}
+		}
+		for _, t := range u.app.Todos {
+			if tagOf[t.ID] != tag {
+				continue
+			}
+			if t.ParentID != "" && set[t.ParentID] {
+				continue
+			}
+			walk(t.ID)
+		}
+		return out
+	}
+	out := make([]tagGroup, 0, len(members))
 	for _, tag := range u.app.Tags() {
-		if ids := byTag[tag]; len(ids) > 0 {
+		if ids := orderGroup(tag); len(ids) > 0 {
 			out = append(out, tagGroup{tag: tag, ids: ids})
 		}
 	}
-	if ids := byTag[""]; len(ids) > 0 {
+	if ids := orderGroup(""); len(ids) > 0 {
 		out = append(out, tagGroup{tag: "", ids: ids})
 	}
 	return out
 }
+
+// boardVisibleIDs returns the ids of a tag group that show in its column,
+// following the outline's open state.
+func (u *uiApp) boardVisibleIDs(ids []string) []string {
+	set := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	out := make([]string, 0, len(ids))
+	var walk func(id string)
+	walk = func(id string) {
+		if !set[id] {
+			return
+		}
+		out = append(out, id)
+		if !u.outline.Open.Has(id) {
+			return
+		}
+		for _, child := range u.app.Children(id) {
+			walk(child)
+		}
+	}
+	for _, id := range ids {
+		t := u.locateTodo(id)
+		if t == nil || t.ParentID == "" || !set[t.ParentID] {
+			walk(id)
+		}
+	}
+	return out
+}
+
+// The grouped board gives each tag a fixed-width column. Deep trees stop
+// indenting after boardMaxIndentDepth so a child keeps room for its title
+// instead of being squeezed out of the column.
+const (
+	boardColumnWidth    = 250
+	boardIndentStep     = 14
+	boardMaxIndentDepth = 5
+)
 
 func (u *uiApp) board(c *ui.Context) {
 	u.boardMode = true
@@ -2911,7 +3041,7 @@ func (u *uiApp) board(c *ui.Context) {
 					color = u.tagColor(c, group.tag)
 					label = group.tag
 				}
-				col := ui.Column(c).Width(250).FillHeight().Padding(10).Radius(10).Background(c.Theme().Surface).Border(1, c.Theme().Border).Gap(6)
+				col := ui.Column(c).Width(boardColumnWidth).FillHeight().Padding(10).Radius(10).Background(c.Theme().Surface).Border(1, c.Theme().Border).Gap(6)
 				col.Children(func() {
 					head := ui.Row(c).Gap(6).AlignSelf(ui.Stretch)
 					head.Children(func() {
@@ -2923,9 +3053,15 @@ func (u *uiApp) board(c *ui.Context) {
 					ui.Divider(c)
 					ui.Scroll(c).Grow(1).Padding(0, 12, 0, 0).Children(func() {
 						ui.Column(c).Gap(2).Children(func() {
+							set := make(map[string]bool, len(group.ids))
 							for _, id := range group.ids {
+								set[id] = true
+							}
+							u.boardGroup = set
+							for _, id := range u.boardVisibleIDs(group.ids) {
 								u.row(c, id, false)
 							}
+							u.boardGroup = nil
 						})
 					})
 				})
@@ -3118,32 +3254,39 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 	completing := id == u.completingID
 	deleting := id == u.deletingID
 	visualDone := done || completing
-	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer)
+	row := ui.Row(c).AlignSelf(ui.Stretch).Padding(7, 8).Radius(8).Gap(9).Cursor(ui.CursorPointer).
+		Focusable().TabStop(false).FocusRing(false)
 	if u.app.View == app.ViewUpcoming && !u.boardMode {
 		// Calendar rows sit flush inside their day card; the card clips the
 		// outer corners, so the row background reaches the card edges.
 		row.Radius(0).Padding(7, 10)
 	}
-	outlineRow := !u.app.View.Flat() && !u.boardMode
+	outlineRow := !u.app.View.Flat()
 	depth := 0
+	indentStep := float32(16 + 16 + 9)
 	if outlineRow {
-		depth = u.todoDepth(id)
+		if u.boardMode {
+			depth = min(u.todoDepthIn(id, u.boardGroup), boardMaxIndentDepth)
+			indentStep = boardIndentStep
+		} else {
+			depth = u.todoDepth(id)
+		}
 		if depth > 0 {
 			// Each level clears its parent's arrow and gap, so that a child
 			// starts right of the parent's checkbox even when it has no
 			// arrow of its own.
-			row.Padding(7, 8, 7, float32(8+depth*(16+16+9)))
+			row.Padding(7, 8, 7, float32(8)+float32(depth)*indentStep)
 		}
 	}
 	if fill {
 		row.Grow(1).FillWidth()
 	}
-	row.OnClick(func() {
+	openRow := func() {
 		if u.deletingID == id {
 			return
 		}
 		u.openTodo(ctx, id)
-	})
+	}
 	if deleting {
 		p := deleteProgress(u.deletingAt)
 		row.Opacity(1 - p)
@@ -3212,86 +3355,93 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		}
 	})
 	row.Children(func() {
-		if outlineRow {
-			u.outlineArrow(c, id)
-		}
-		boxLabel := u.tf("app.complete_label", t.Title)
-		if visualDone {
-			boxLabel = u.tf("app.uncomplete_label", t.Title)
-		}
-		box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55)).Label(boxLabel)
-		if visualDone {
-			box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
-			box.Children(func() {
-				components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().AccentText)
-			})
-		} else {
-			box.Background(ui.RGBA(0, 0, 0, 0))
-		}
-		if box.Clicked() {
-			if completing || deleting {
+		content := ui.Row(c).Grow(1).Gap(9).AlignSelf(ui.Stretch).OnClick(openRow)
+		content.Children(func() {
+			if outlineRow {
+				u.outlineArrow(c, id)
+			}
+			boxLabel := u.tf("app.complete_label", t.Title)
+			if visualDone {
+				boxLabel = u.tf("app.uncomplete_label", t.Title)
+			}
+			box := ui.Button(c, "").Width(18).Height(18).Padding(0).Radius(9).Border(1.5, c.Theme().TextMuted.Alpha(0.55)).Label(boxLabel)
+			if visualDone {
+				box.Background(c.Theme().Accent).Border(0, c.Theme().Accent)
+				box.Children(func() {
+					components.Icon(c, lucide.Check).Size(10, 10).TextColor(c.Theme().AccentText)
+				})
+			} else {
+				box.Background(ui.RGBA(0, 0, 0, 0))
+			}
+			if box.Clicked() {
+				if completing || deleting {
+					return
+				}
+				u.toggleDone(c, id)
 				return
 			}
-			u.toggleDone(c, id)
-			return
-		}
-		ui.Column(c).Gap(4).Children(func() {
-			title := t.Title
-			if title == "" {
-				title = "—"
-			}
-			text := ui.Text(c, title).FontSize(12.8).MaxLines(2).Ellipsis("…")
-			if visualDone {
-				text.TextColor(c.Theme().TextMuted)
-			}
-			meta := ui.Row(c).Gap(4)
-			meta.Children(func() {
-				if t.Priority > 0 {
-					u.priorityChip(c, t.Priority)
+			ui.Column(c).Gap(4).Children(func() {
+				title := t.Title
+				if title == "" {
+					title = "—"
 				}
-				if u.app.View == app.ViewCompleted && t.CompletedAt > 0 {
-					u.chip(c, lucide.Check, u.dueLabel(time.UnixMicro(t.CompletedAt)), false)
-				} else if t.DueAt > 0 {
-					due := time.UnixMicro(t.DueAt)
-					if u.app.View == app.ViewUpcoming {
-						if !allDayDue(due) {
-							u.chip(c, lucide.Clock, u.clockLabel(due), false)
-						}
-					} else {
-						label := u.dueLabel(due)
-						if !done && due.Before(time.Now()) {
-							u.chipWarn(c, lucide.Clock, label)
+				text := ui.Text(c, title).FontSize(12.8).MaxLines(2).Ellipsis("…")
+				if visualDone {
+					text.TextColor(c.Theme().TextMuted)
+				}
+				meta := ui.Row(c).Gap(4)
+				meta.Children(func() {
+					if t.Priority > 0 {
+						u.priorityChip(c, t.Priority)
+					}
+					if u.app.View == app.ViewCompleted && t.CompletedAt > 0 {
+						u.chip(c, lucide.Check, u.dueLabel(time.UnixMicro(t.CompletedAt)), false)
+					} else if t.DueAt > 0 {
+						due := time.UnixMicro(t.DueAt)
+						if u.app.View == app.ViewUpcoming {
+							if !allDayDue(due) {
+								u.chip(c, lucide.Clock, u.clockLabel(due), false)
+							}
 						} else {
-							u.chip(c, lucide.Clock, label, false)
+							label := u.dueLabel(due)
+							if !done && due.Before(time.Now()) {
+								u.chipWarn(c, lucide.Clock, label)
+							} else {
+								u.chip(c, lucide.Clock, label, false)
+							}
 						}
 					}
-				}
-				if r := u.app.ReminderFor(id); r != nil {
-					u.chip(c, lucide.Bell, u.reminderLabel(time.UnixMicro(r.FireAt)), true)
-				}
-				if !u.boardMode {
-					for i, tag := range domain.SplitTags(t.Tags) {
-						if i == 2 {
-							u.chip(c, lucide.Tag, fmt.Sprintf("+%d", len(domain.SplitTags(t.Tags))-2), false)
-							break
+					if r := u.app.ReminderFor(id); r != nil {
+						u.chip(c, lucide.Bell, u.reminderLabel(time.UnixMicro(r.FireAt)), true)
+					}
+					if !u.boardMode {
+						for i, tag := range domain.SplitTags(t.Tags) {
+							if i == 2 {
+								u.chip(c, lucide.Tag, fmt.Sprintf("+%d", len(domain.SplitTags(t.Tags))-2), false)
+								break
+							}
+							u.tagChip(c, tag, nil)
 						}
-						u.tagChip(c, tag, nil)
 					}
-				}
-				if u.app.View.Flat() {
-					if p := u.app.Project(t.ProjectID); p != nil && p.Name != "Inbox" && p.Name != "收件箱" {
-						u.chip(c, lucide.Folder, p.Name, false)
+					if u.app.View.Flat() {
+						if p := u.app.Project(t.ProjectID); p != nil && p.Name != "Inbox" && p.Name != "收件箱" {
+							u.chip(c, lucide.Folder, p.Name, false)
+						}
 					}
-				}
-				if drop == todoDropInto {
-					pill := ui.Row(c).Height(18).Padding(0, 6).Gap(4).Radius(9).Background(c.Theme().Accent.Alpha(0.16))
-					pill.Children(func() {
-						components.Icon(c, lucide.CornerDownRight).Size(10, 10).TextColor(c.Theme().Accent)
-						ui.Text(c, u.t("app.drop_as_subtask")).FontSize(9).TextColor(c.Theme().Accent)
-					})
-				}
+					if drop == todoDropInto {
+						pill := ui.Row(c).Height(18).Padding(0, 6).Gap(4).Radius(9).Background(c.Theme().Accent.Alpha(0.16))
+						pill.Children(func() {
+							components.Icon(c, lucide.CornerDownRight).Size(10, 10).TextColor(c.Theme().Accent)
+							ui.Text(c, u.t("app.drop_as_subtask")).FontSize(9).TextColor(c.Theme().Accent)
+						})
+					}
+				})
 			})
 		})
+		if u.focusTodoRow && id == u.app.SelectedTodo {
+			u.focusTodoRow = false
+			row.Focus(ui.FocusOptions{PreventScroll: true})
+		}
 	})
 	if u.canReparentTodos() && !completing && !deleting {
 		if d, dropped := ui.Drop[todoDrag](row); dropped && u.canDropTodo(d.ID, id) {
@@ -3773,7 +3923,10 @@ func (u *uiApp) detail(c *ui.Context) {
 						if editing {
 							u.hydrateAttachments(u.commentEditDoc)
 							ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-								ed := richtext.Editor(c, u.commentEditDoc, u.commentEditorOptions(u.commentEditDoc, "")).MinHeight(56)
+								ed := richtext.Editor(c, u.commentEditDoc, u.commentEditorOptions(u.commentEditDoc, "", func() {
+									u.cancelCommentEdit()
+									u.focusSelectedTodoRow()
+								})).MinHeight(56)
 								if u.commentEditFocus {
 									ed.AutoFocus()
 									u.commentEditFocus = false
@@ -3789,7 +3942,10 @@ func (u *uiApp) detail(c *ui.Context) {
 									}
 								})
 							}).OnShortcut(shortcutMod(), ui.KeyEnter, u.saveCommentEdit).
-								OnShortcut(0, ui.KeyEscape, u.cancelCommentEdit)
+								OnShortcut(0, ui.KeyEscape, func() {
+									u.cancelCommentEdit()
+									u.focusSelectedTodoRow()
+								})
 						} else {
 							u.commentMarkdownView(c, cm.BodyMD)
 						}
@@ -3806,7 +3962,7 @@ func (u *uiApp) detail(c *ui.Context) {
 
 		ui.Column(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
 			u.hydrateAttachments(u.doc)
-			richtext.Editor(c, u.doc, u.commentEditorOptions(u.doc, u.t("app.comment_hint"))).MinHeight(76)
+			richtext.Editor(c, u.doc, u.commentEditorOptions(u.doc, u.t("app.comment_hint"), u.focusSelectedTodoRow)).MinHeight(76)
 			ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 				ui.Text(c, u.t("app.comment_send_hint")).FontSize(9.5).TextColor(c.Theme().TextMuted.Alpha(0.8))
 				ui.Spacer(c)
@@ -3961,6 +4117,18 @@ func main() {
 		go u.watchLocalChanges(stopSyncWatch, func() {
 			win.Update(func() {
 				if u.win != win {
+					return
+				}
+				u.refreshPending()
+				u.scheduleSync()
+			})
+		})
+		go u.watchExternalChanges(stopSyncWatch, func() {
+			win.Update(func() {
+				if u.win != win {
+					return
+				}
+				if err := u.app.Reload(context.Background()); err != nil {
 					return
 				}
 				u.refreshPending()

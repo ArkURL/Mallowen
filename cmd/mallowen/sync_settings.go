@@ -130,6 +130,36 @@ func (u *uiApp) watchLocalChanges(stop <-chan struct{}, notify func()) {
 	}
 }
 
+// watchExternalChanges reports when another process, such as
+// mallowen-cli, commits to the local database, so the app can reload the
+// changed data and schedule a sync.
+func (u *uiApp) watchExternalChanges(stop <-chan struct{}, notify func()) {
+	ctx := context.Background()
+	last, err := u.app.DataVersion(ctx)
+	if err != nil {
+		return
+	}
+	interval := u.syncPoll
+	if interval <= 0 {
+		interval = syncPollDefault
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+			v, err := u.app.DataVersion(ctx)
+			if err != nil || v == last {
+				continue
+			}
+			last = v
+			notify()
+		}
+	}
+}
+
 // startSync exchanges with the configured relay off the UI thread and
 // reloads once it is done. A headless app, as in tests, runs it inline.
 func (u *uiApp) startSync() {
