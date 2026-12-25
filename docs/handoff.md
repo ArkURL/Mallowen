@@ -2,6 +2,8 @@
 
 > 更新于 2026-12-25。
 >
+> 2026-12-25 收尾：补充 `cloudflare-relay/README.md` 部署与初始化指南（更新 `docs/cloudflare-relay.md` 状态）；清理未使用的 i18n key `settings.agent_cli_group`、`settings.agent_cli_installed`。
+>
 > 2026-12-25 新增 WxPusher 提醒渠道：协议 `protocol/wxpusher.go`（`WxPusherConfig`/`WxPusherConfigUpdate`/`WxPusherTestResult`，SPT 只写不回显），`EmailDelivery` 增加 `channel`；relay 迁移 v4（`wxpusher_config` + `email_delivery` 重建为按渠道唯一），`internal/relay/wxpusher.go`（SPT simple-push + 预留 appToken 标准模式，`SendError` 分类）、`wxpusher_api.go`（`GET/PUT /v1/wxpusher/config`、`POST /v1/wxpusher/test`），提醒计划按启用渠道分别生成投递记录并独立重试，指标新增 WxPusher 成功/失败；`/admin` 增加 WxPusher 状态卡片与投递渠道列；`cmd/mallowen-sync` 新增 `-wxpusher`（默认 true）、`-wxpusher-base-url`；客户端 `internal/syncer/wxpusher.go`、`internal/app/email.go`（同步时同时读取邮件与 WxPusher 配置，任一渠道启用即提交计划，内容模式取两者并集）和设置 → 通知 → WxPusher 页面（`cmd/mallowen/wxpusher_settings.go`，SPT 密码输入、启用开关、内容模式、测试推送）。测试 `internal/relay/wxpusher_test.go`、`cmd/mallowen/wxpusher_settings_test.go`、`protocol/wxpusher_test.go`；文档 `docs/sync-server.md`、`docs/email-reminders-v1.md`、`docker-compose.yml` 已更新。
 >
 > 2026-12-25 服务端邮件发送器扩展：新增 `internal/relay/resend.go`（Resend HTTP API `POST /emails`，`SendError` 区分可重试/永久错误，提醒投递用 delivery ID 作为 `Idempotency-Key`；永久错误在 `ProcessEmailQueue` 中立即失败不重试）；`cmd/mallowen-sync` 新增 `-email-provider`（`auto`/`smtp`/`resend`）、`-email-resend-key`（`MALLOWEN_RESEND_API_KEY`，回退 `RESEND_API_KEY`）、`-email-resend-base-url`；`auto` 在设置了 key 且 SMTP host 为空或为 `smtp.resend.com` 时选用 Resend。测试 `internal/relay/resend_test.go`、`cmd/mallowen-sync/main_test.go`；文档 `docs/sync-server.md`、`docs/email-reminders-v1.md`、`docker-compose.yml` 已更新。另新增 `scripts/release-cli.sh`（构建 `mallowen-cli-<os>-<arch>`、生成 `mallowen-cli-SHA256SUMS`、`--upload <tag|latest>` 上传到 GitHub Release）。
@@ -274,7 +276,7 @@ workspace（含 `key_version`，默认 1）、device（含 `public_key`、`key_e
 
 - [x] **冲突可见**：本地新增 `conflict` 表（schema 迁移 v2），`ApplyRemoteOps` 在远端 op 与当前字段值不同时记录保留/被覆盖两个版本（仅用户可见字段）；任务详情面板显示冲突卡片并可「知道了」忽略；`App.Conflicts` / `DismissConflict` 提供数据层。
 - [x] **E2EE**：已实现 `internal/e2ee`（XChaCha20-Poly1305、X25519 信封、`Keyring` 轮换）；配对下发 keyring 信封（`PairingStatus`/`PairingCompleted` 带 `key_envelope`，设备表保存公钥/信封）；客户端在 `syncer.Client` 边界加密 op 值（`{"e2ee":"..."}`）、附件（keyed 路径 + 密文 + `X-Mallowen-Encrypted` 头）和快照；新增 `GET/PUT /v1/key`，撤销其他设备时轮换密钥并为剩余设备重封；relay 迁移 v2。相关测试：`internal/e2ee/e2ee_test.go`、`internal/app/e2ee_test.go`、`internal/relay/key_test.go`、`cmd/mallowen/sync_keys_test.go`（含伪造轮换信封被拒绝、配对 claimer 公钥冻结/变更中止的回归测试）。
-- [ ] **Cloudflare relay 收尾**：`npm run typecheck` 与 `npm test` 已通过（66 个 Vitest 测试覆盖 ops/snapshot/blobs/pairings/devices/key/ratelimit/scheduled/health/auth）；本地 `wrangler dev` + Go 客户端联调已通过（`cloudflare-relay/scripts/local-integration.sh` + `internal/app/cloudflare_integration_test.go`，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。剩余：补部署 README、提交未提交的文档与实现。
+- [x] **Cloudflare relay 收尾**：`npm run typecheck` 与 `npm test` 已通过（66 个 Vitest 测试覆盖 ops/snapshot/blobs/pairings/devices/key/ratelimit/scheduled/health/auth）；本地 `wrangler dev` + Go 客户端联调已通过（`cloudflare-relay/scripts/local-integration.sh` + `internal/app/cloudflare_integration_test.go`，覆盖配对/E2EE/附件/快照/410 恢复/密钥轮换/撤销/并发幂等）。部署步骤已写入 `cloudflare-relay/README.md`；Go relay 后续新增的邮件/WxPusher 提醒渠道与 `/admin` 面板尚未移植到 Cloudflare 版本。
 - [ ] **任务列表 #10「云同步」**：仍为 in_progress，可继续挂着或拆分。
 
 ### P3：暂缓 / 超出 v1

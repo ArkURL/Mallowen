@@ -1,6 +1,6 @@
 # Cloudflare Relay 设计文档
 
-状态：实现完成（2026-12-16；6 个决策点已确认，`cloudflare-relay/` 代码已完成，`npm run typecheck` 与 `npm test` 全绿，本地 `wrangler dev` + Go 客户端联调通过（`scripts/local-integration.sh`）；部署 README 待做）
+状态：实现完成（2026-12-16；6 个决策点已确认，`cloudflare-relay/` 代码已完成，`npm run typecheck` 与 `npm test` 全绿，本地 `wrangler dev` + Go 客户端联调通过（`scripts/local-integration.sh`）；部署步骤见 [`cloudflare-relay/README.md`](../cloudflare-relay/README.md)）
 
 目标：在 Cloudflare 上实现一个与现有 Go relay 兼容的同步服务端，使用 Workers + D1 + R2，让个人用户可以零服务器运维地使用 Mallowen 云同步。客户端协议保持 `docs/sync-server-v1.md` 不变。
 
@@ -463,7 +463,9 @@ Cloudflare 版本没有本地 zip 备份，推荐组合：
 
 ---
 
-## 10. 部署步骤（草案）
+## 10. 部署步骤
+
+实际部署命令与初始化流程见 [`cloudflare-relay/README.md`](../cloudflare-relay/README.md)。下面保留设计阶段的步骤概览。
 
 1. 安装依赖：Node.js + Wrangler，创建 D1 数据库和 R2 bucket：
 
