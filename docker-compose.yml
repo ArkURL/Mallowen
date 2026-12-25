@@ -12,6 +12,15 @@ services:
       # Optional: choose the first device token. When empty, the first start
       # prints a generated token in the logs.
       MALLOWEN_SYNC_TOKEN: ${MALLOWEN_SYNC_TOKEN:-}
+      # Optional: enable email reminders. Leave SMTP host empty to disable.
+      MALLOWEN_EMAIL_SMTP_HOST: ${MALLOWEN_EMAIL_SMTP_HOST:-}
+      MALLOWEN_EMAIL_SMTP_PORT: ${MALLOWEN_EMAIL_SMTP_PORT:-587}
+      MALLOWEN_EMAIL_SMTP_USER: ${MALLOWEN_EMAIL_SMTP_USER:-}
+      MALLOWEN_EMAIL_SMTP_PASSWORD: ${MALLOWEN_EMAIL_SMTP_PASSWORD:-}
+      MALLOWEN_EMAIL_SMTP_TLS: ${MALLOWEN_EMAIL_SMTP_TLS:-starttls}
+      MALLOWEN_EMAIL_FROM: ${MALLOWEN_EMAIL_FROM:-}
+      # Optional: enable the lightweight /admin operations panel.
+      MALLOWEN_ADMIN_TOKEN: ${MALLOWEN_ADMIN_TOKEN:-}
       TZ: ${TZ:-UTC}
 
 volumes:

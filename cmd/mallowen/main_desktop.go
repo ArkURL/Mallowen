@@ -120,27 +120,47 @@ type uiApp struct {
 	search      string
 	focusSearch bool
 
-	newProject         string
-	newProjectOpen     bool
-	newTodo            string
-	newChild           string
-	upcomingDay        int
-	tagOpen            bool
-	tagDraft           string
-	tagColorDrafts     map[string]*ui.Color
-	projectColorDrafts map[string]*ui.Color
-	groupByTag         bool
-	boardMode          bool
-	boardGroup         map[string]bool
-	focusTodoRow       bool
-	subtaskOpen        bool
-	confirmDelete      bool
-	agentInstalling    bool
-	agentInstallErr    string
-	agentSkillTarget   string
-	settingsSection    string
-	navBack            []string
-	navForward         []string
+	newProject          string
+	newProjectOpen      bool
+	newTodo             string
+	newChild            string
+	upcomingDay         int
+	tagOpen             bool
+	tagDraft            string
+	tagColorDrafts      map[string]*ui.Color
+	projectColorDrafts  map[string]*ui.Color
+	groupByTag          bool
+	boardMode           bool
+	boardGroup          map[string]bool
+	focusTodoRow        bool
+	subtaskOpen         bool
+	confirmDelete       bool
+	agentInstalling     bool
+	agentInstallErr     string
+	agentSkillTarget    string
+	emailLoaded         bool
+	emailLoading        bool
+	emailSaving         bool
+	emailError          string
+	emailNotice         string
+	emailEnabled        bool
+	emailVerified       bool
+	emailServerReady    bool
+	emailFrom           string
+	emailRecipient      string
+	emailSavedRecipient string
+	emailContentMode    string
+	emailVerifySent     bool
+	emailCode           string
+	emailSendingCode    bool
+	emailTesting        bool
+	emailSyncing        bool
+	emailSyncQueued     bool
+	emailPending        int
+	emailNext           int64
+	settingsSection     string
+	navBack             []string
+	navForward          []string
 
 	completingID      string
 	completingAt      time.Time

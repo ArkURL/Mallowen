@@ -53,6 +53,9 @@ func (u *uiApp) openSettings() {
 		u.settingsLoading = false
 		u.recordingShortcut = ""
 		u.shortcutPending = ""
+		u.emailLoaded = false
+		u.emailError = ""
+		u.emailNotice = ""
 	})
 }
 
@@ -432,10 +435,8 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 				u.saveSettings()
 			}
 		})
-		u.settingsRow(c, u.t("settings.email"), "", func() {
-			ui.Text(c, u.t("settings.coming_soon")).FontSize(10.5).TextColor(c.Theme().TextMuted)
-		})
 	})
+	u.emailSettings(c)
 }
 
 func (u *uiApp) settingsBehavior(c *ui.Context) {

@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mallowen Relay · 运维面板</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f6f8;--card:#fff;--text:#1c2430;--muted:#6b7785;--border:#e1e6ec;--soft:#f0f3f6;--accent:#2f6f5e;--accent-2:#e7f3ef;--danger:#b42318;--warn:#a15c07}
+@media (prefers-color-scheme:dark){:root{--bg:#10151c;--card:#18202a;--text:#e8edf2;--muted:#94a1b0;--border:#2a3542;--soft:#1e2834;--accent:#68b59e;--accent-2:#17342c;--danger:#ff7b72;--warn:#f0b45a}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif}
+header{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;padding:14px 22px;background:var(--card);border-bottom:1px solid var(--border)}
+h1{margin:0;font-size:17px}h2{margin:0 0 10px;font-size:14px}p{margin:0;color:var(--muted)}
+main{max-width:1180px;margin:0 auto;padding:20px 22px 40px;display:grid;gap:16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+.card h2{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.kv{display:grid;gap:7px}.row{display:flex;justify-content:space-between;gap:14px;font-size:12.5px}.row span:first-child{color:var(--muted);flex-shrink:0}.row span:last-child{text-align:right;word-break:break-word}
+.pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;background:var(--soft);color:var(--muted)}
+.pill.ok{background:var(--accent-2);color:var(--accent)}.pill.bad{background:rgba(180,35,24,.12);color:var(--danger)}.pill.warn{background:rgba(161,92,7,.14);color:var(--warn)}
+button{height:30px;padding:0 11px;border:1px solid var(--border);border-radius:7px;background:var(--card);color:var(--text);font-size:12px;cursor:pointer}
+button:hover{background:var(--soft)}button.primary{background:var(--accent);border-color:var(--accent);color:#fff}button.danger{color:var(--danger);border-color:rgba(180,35,24,.35)}button:disabled{opacity:.5;cursor:default}
+.actions{display:flex;gap:7px;flex-wrap:wrap;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:8px 7px;text-align:left;border-bottom:1px solid var(--border);vertical-align:top}th{color:var(--muted);font-weight:600;font-size:11px;white-space:nowrap}tr:last-child td{border-bottom:0}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px}.muted{color:var(--muted)}.err{color:var(--danger);word-break:break-word}
+.toast{position:fixed;right:18px;bottom:18px;max-width:420px;padding:10px 13px;border-radius:9px;background:var(--text);color:var(--card);font-size:12px;box-shadow:0 6px 24px rgba(0,0,0,.2);opacity:0;transform:translateY(8px);transition:.18s;pointer-events:none}.toast.show{opacity:1;transform:none}
+.spacer{flex:1}.wrap{overflow-x:auto}
+@media(max-width:640px){header{padding:12px 14px}main{padding:14px}.hide-sm{display:none}}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Mallowen Relay</h1><p>轻量运维面板 · 仅显示状态与安全操作</p></div>
+  <div class="spacer"></div>
+  <span id="refreshed" class="muted hide-sm"></span>
+  <button id="refresh-btn" type="button">刷新</button>
+  <button id="logout-btn" type="button">退出</button>
+</header>
+<main>
+  <div class="grid">
+    <section class="card">
+      <h2>服务状态</h2>
+      <div class="kv" id="server-kv"></div>
+    </section>
+    <section class="card">
+      <h2>同步与存储</h2>
+      <div class="kv" id="sync-kv"></div>
+    </section>
+    <section class="card">
+      <h2>备份 <span id="backup-pill" class="pill"></span></h2>
+      <div class="kv" id="backup-kv"></div>
+      <div class="actions"><button id="backup-btn" class="primary" type="button">立即备份</button></div>
+    </section>
+    <section class="card">
+      <h2>邮件提醒 <span id="email-pill" class="pill"></span></h2>
+      <div class="kv" id="email-kv"></div>
+      <div class="actions"><button id="email-test-btn" type="button">发送测试邮件</button></div>
+    </section>
+  </div>
+  <section class="card">
+    <h2>邮件投递记录 <button id="refresh-deliveries-btn" type="button">刷新</button></h2>
+    <div class="wrap"><table>
+      <thead><tr><th>触发时间</th><th>收件人</th><th>状态</th><th>尝试</th><th>发送时间</th><th>错误</th></tr></thead>
+      <tbody id="deliveries-body"></tbody>
+    </table></div>
+  </section>
+  <section class="card">
+    <h2>设备 <button id="refresh-devices-btn" type="button">刷新</button></h2>
+    <div class="wrap"><table>
+      <thead><tr><th>名称</th><th>平台</th><th>最后在线</th><th>创建时间</th><th>状态</th><th></th></tr></thead>
+      <tbody id="devices-body"></tbody>
+    </table></div>
+  </section>
+</main>
+<div id="toast" class="toast"></div>
+<script>
+window.__ADMIN_CSRF__ = "{{.CSRF}}";
+(function () {
+  "use strict";
+  var csrf = window.__ADMIN_CSRF__;
+  var toastTimer = null;
+
+  function esc(v) {
+    return String(v === null || v === undefined ? "" : v).replace(/[&<>"']/g, function (c) {
+      return {"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c];
+    });
+  }
+  function toast(msg, isError) {
+    var el = document.getElementById("toast");
+    el.textContent = msg;
+    el.style.background = isError ? "var(--danger)" : "var(--text)";
+    el.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove("show"); }, 3200);
+  }
+  function fmtTime(us) {
+    if (!us) return "—";
+    var d = new Date(Number(us) / 1000);
+    if (isNaN(d.getTime())) return "—";
+    return d.toLocaleString();
+  }
+  function fmtBytes(n) {
+    n = Number(n || 0);
+    if (n < 1024) return n + " B";
+    var units = ["KB", "MB", "GB", "TB"];
+    var i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < units.length - 1);
+    return n.toFixed(i === 0 ? 1 : 2) + " " + units[i];
+  }
+  function fmtDuration(sec) {
+    sec = Math.floor(Number(sec || 0));
+    var d = Math.floor(sec / 86400); sec %= 86400;
+    var h = Math.floor(sec / 3600); sec %= 3600;
+    var m = Math.floor(sec / 60); sec %= 60;
+    var parts = [];
+    if (d) parts.push(d + " 天");
+    if (h) parts.push(h + " 小时");
+    if (m) parts.push(m + " 分");
+    if (!parts.length) parts.push(sec + " 秒");
+    return parts.join(" ");
+  }
+  function kv(rows) {
+    return rows.map(function (r) {
+      return '<div class="row"><span>' + esc(r[0]) + '</span><span>' + r[1] + '</span></div>';
+    }).join("");
+  }
+  function pill(text, kind) {
+    return '<span class="pill ' + (kind || "") + '">' + esc(text) + '</span>';
+  }
+  async function api(path, opts) {
+    var init = Object.assign({credentials: "same-origin", headers: {}}, opts || {});
+    init.headers = Object.assign({"Accept": "application/json"}, init.headers);
+    if (init.body) init.headers["Content-Type"] = "application/json";
+    if (init.method && init.method !== "GET") init.headers["X-Admin-CSRF"] = csrf;
+    var resp = await fetch(path, init);
+    if (resp.status === 401) {
+      window.location.href = "/admin";
+      throw new Error("登录已过期");
+    }
+    var data = null;
+    try { data = await resp.json(); } catch (e) {}
+    if (!resp.ok) {
+      throw new Error((data && (data.message || data.error)) || ("HTTP " + resp.status));
+    }
+    return data;
+  }
+  function renderStatus(s) {
+    var srv = s.server || {}, sync = s.sync || {}, backup = s.backup || {}, email = s.email || {};
+    document.getElementById("server-kv").innerHTML = kv([
+      ["运行时长", esc(fmtDuration(srv.uptime_seconds))],
+      ["Go 版本", esc(srv.go_version)],
+      ["Schema", esc(srv.schema_version)],
+      ["请求数", esc(srv.requests_total)],
+      ["5xx 错误", esc(srv.request_errors_total)],
+      ["Ops 推送/拉取", esc(srv.ops_pushed_total) + " / " + esc(srv.ops_pulled_total)],
+      ["附件上传/下载", esc(srv.blobs_uploaded_total) + " / " + esc(srv.blobs_downloaded_total)],
+      ["邮件成功/失败", esc(srv.emails_sent_total) + " / " + esc(srv.emails_failed_total)]
+    ]);
+    var snap = sync.snapshot ? ("seq " + esc(sync.snapshot.seq) + " · " + esc(fmtTime(sync.snapshot.created_at))) : "暂无";
+    document.getElementById("sync-kv").innerHTML = kv([
+      ["最新 op seq", esc(sync.max_op_seq)],
+      ["快照", snap],
+      ["设备", esc(sync.active_device_count) + " 活跃 / 共 " + esc(sync.device_count)],
+      ["附件占用", esc(fmtBytes(sync.blob_bytes)) + (sync.blob_quota ? " / " + esc(fmtBytes(sync.blob_quota)) : " / 无上限")],
+      ["附件数量", esc(sync.blob_count)]
+    ]);
+    var bp = document.getElementById("backup-pill");
+    bp.textContent = backup.configured ? (backup.running ? "备份中" : "已配置") : "未配置";
+    bp.className = "pill " + (backup.configured ? (backup.running ? "warn" : "ok") : "");
+    document.getElementById("backup-kv").innerHTML = kv([
+      ["目录", backup.directory ? '<span class="mono">' + esc(backup.directory) + '</span>' : "—"],
+      ["周期", backup.configured ? esc(fmtDuration(backup.every_seconds)) + " · 保留 " + esc(backup.keep) + " 份" : "—"],
+      ["最近备份", esc(fmtTime(backup.last_backup_at))],
+      ["最近文件", backup.last_backup_file ? '<span class="mono">' + esc(backup.last_backup_file) + '</span>' : "—"],
+      ["最近错误", backup.last_error ? '<span class="err">' + esc(backup.last_error) + '</span>' : "—"]
+    ]);
+    document.getElementById("backup-btn").disabled = !backup.configured || backup.running;
+    var ep = document.getElementById("email-pill");
+    if (!email.server_ready) { ep.textContent = "未配置"; ep.className = "pill"; }
+    else if (!email.enabled) { ep.textContent = "已关闭"; ep.className = "pill"; }
+    else if (!email.verified) { ep.textContent = "未验证"; ep.className = "pill warn"; }
+    else { ep.textContent = "运行中"; ep.className = "pill ok"; }
+    document.getElementById("email-kv").innerHTML = kv([
+      ["服务端", email.server_ready ? pill("已就绪", "ok") : pill("未配置 SMTP")],
+      ["发件人", esc(email.from || "—")],
+      ["启用", email.enabled ? "是" : "否"],
+      ["收件人", esc(email.recipient || "—")],
+      ["验证", email.verified ? pill("已验证", "ok") : pill("未验证", "warn")],
+      ["内容模式", email.content_mode === "full" ? "完整内容（明文）" : "通用提醒"],
+      ["待发送", esc(email.pending)],
+      ["下一封", esc(fmtTime(email.next_fire_at))]
+    ]);
+    document.getElementById("email-test-btn").disabled = !email.server_ready || !email.enabled || !email.verified;
+    document.getElementById("refreshed").textContent = "更新于 " + new Date().toLocaleTimeString();
+  }
+  function renderDeliveries(list) {
+    var body = document.getElementById("deliveries-body");
+    var rows = (list && list.deliveries) || [];
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="6" class="muted">暂无投递记录</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(function (d) {
+      var cls = d.status === "sent" ? "ok" : (d.status === "failed" ? "bad" : (d.status === "canceled" ? "" : "warn"));
+      return "<tr>" +
+        "<td>" + esc(fmtTime(d.fire_at)) + "</td>" +
+        "<td>" + esc(d.recipient) + "</td>" +
+        "<td>" + pill(d.status, cls) + "</td>" +
+        "<td>" + esc(d.attempts) + "</td>" +
+        "<td>" + esc(fmtTime(d.sent_at)) + "</td>" +
+        "<td class=\"err\">" + esc(d.last_error || "") + "</td>" +
+        "</tr>";
+    }).join("");
+  }
+  function renderDevices(list) {
+    var body = document.getElementById("devices-body");
+    var rows = (list && list.devices) || [];
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="6" class="muted">暂无设备</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(function (d) {
+      var revoked = !!d.revoked_at;
+      return "<tr>" +
+        "<td>" + esc(d.name) + "</td>" +
+        "<td>" + esc(d.platform) + "</td>" +
+        "<td>" + esc(fmtTime(d.last_seen_at)) + "</td>" +
+        "<td>" + esc(fmtTime(d.created_at)) + "</td>" +
+        "<td>" + (revoked ? pill("已撤销", "bad") : pill("活跃", "ok")) + "</td>" +
+        "<td>" + (revoked ? "" : '<button class="danger" type="button" data-revoke="' + esc(d.id) + '" data-name="' + esc(d.name) + '">撤销</button>') + "</td>" +
+        "</tr>";
+    }).join("");
+    Array.prototype.forEach.call(body.querySelectorAll("[data-revoke]"), function (btn) {
+      btn.addEventListener("click", function () {
+        var name = btn.getAttribute("data-name");
+        if (!window.confirm("撤销设备「" + name + "」？撤销后该设备需要重新配对。")) return;
+        postJSON("/admin/api/devices/revoke", {id: btn.getAttribute("data-revoke")})
+          .then(function () { toast("已撤销设备"); return loadDevices(); })
+          .catch(function (e) { toast(e.message, true); });
+      });
+    });
+  }
+  async function postJSON(path, body) {
+    return api(path, {method: "POST", body: JSON.stringify(body || {})});
+  }
+  async function loadStatus() {
+    var s = await api("/admin/api/status");
+    renderStatus(s);
+  }
+  async function loadDeliveries() {
+    renderDeliveries(await api("/admin/api/email/deliveries?limit=50"));
+  }
+  async function loadDevices() {
+    renderDevices(await api("/admin/api/devices"));
+  }
+  async function loadAll() {
+    try {
+      await Promise.all([loadStatus(), loadDeliveries(), loadDevices()]);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+  document.getElementById("refresh-btn").addEventListener("click", loadAll);
+  document.getElementById("refresh-deliveries-btn").addEventListener("click", function () {
+    loadDeliveries().catch(function (e) { toast(e.message, true); });
+  });
+  document.getElementById("refresh-devices-btn").addEventListener("click", function () {
+    loadDevices().catch(function (e) { toast(e.message, true); });
+  });
+  document.getElementById("backup-btn").addEventListener("click", function () {
+    postJSON("/admin/api/backup", {}).then(function () {
+      toast("备份已开始");
+      setTimeout(loadStatus, 600);
+      setTimeout(loadStatus, 2000);
+    }).catch(function (e) { toast(e.message, true); });
+  });
+  document.getElementById("email-test-btn").addEventListener("click", function () {
+    postJSON("/admin/api/email/test", {}).then(function () {
+      toast("测试邮件已发送");
+      setTimeout(loadStatus, 400);
+    }).catch(function (e) { toast(e.message, true); });
+  });
+  document.getElementById("logout-btn").addEventListener("click", function () {
+    postJSON("/admin/logout", {}).then(function () { window.location.href = "/admin"; })
+      .catch(function (e) { toast(e.message, true); });
+  });
+  loadAll();
+  setInterval(function () { if (!document.hidden) loadStatus().catch(function () {}); }, 10000);
+})();
+</script>
+</body>
+</html>

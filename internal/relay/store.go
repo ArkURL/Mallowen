@@ -10,6 +10,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	mysqlite "github.com/egoist/mygo/plugins/sqlite"
@@ -44,6 +45,9 @@ type Store struct {
 	db        *mysqlite.DB
 	workspace string
 	path      string
+	// seqMu serializes operation pushes and email schedule updates so a
+	// schedule's base_seq check stays consistent with the newest sequence.
+	seqMu sync.Mutex
 }
 
 // migration upgrades the relay schema to a version. Versions are recorded in
@@ -75,6 +79,13 @@ var migrations = []migration{
 		"ALTER TABLE device ADD COLUMN public_key TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE device ADD COLUMN key_envelope TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE workspace ADD COLUMN key_version INTEGER NOT NULL DEFAULT 1",
+	}},
+	{version: 3, statements: []string{
+		"CREATE TABLE IF NOT EXISTS email_config (workspace_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, recipient TEXT NOT NULL DEFAULT '', content_mode TEXT NOT NULL DEFAULT 'generic', verified_at INTEGER NOT NULL DEFAULT 0, verify_hash BLOB, verify_expires_at INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0)",
+		"CREATE TABLE IF NOT EXISTS email_reminder (workspace_id TEXT NOT NULL, reminder_id TEXT NOT NULL, todo_id TEXT NOT NULL, fire_at INTEGER NOT NULL, due_at INTEGER NOT NULL DEFAULT 0, timezone TEXT NOT NULL DEFAULT '', title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', updated_at INTEGER NOT NULL, PRIMARY KEY(workspace_id, reminder_id))",
+		"CREATE INDEX IF NOT EXISTS email_reminder_due ON email_reminder(workspace_id, status, fire_at)",
+		"CREATE TABLE IF NOT EXISTS email_delivery (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, reminder_id TEXT NOT NULL, fire_at INTEGER NOT NULL, recipient TEXT NOT NULL, content_mode TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', due_at INTEGER NOT NULL DEFAULT 0, timezone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', next_attempt_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace_id, reminder_id, fire_at))",
+		"CREATE INDEX IF NOT EXISTS email_delivery_due ON email_delivery(workspace_id, status, next_attempt_at)",
 	}},
 }
 
@@ -348,6 +359,8 @@ func (s *Store) RotateWorkspaceKey(ctx context.Context, version int, envelopes m
 // assigned sequence for each accepted operation, or the existing one when a
 // retry repeats an operation id.
 func (s *Store) PushOps(ctx context.Context, device Device, ops []protocol.Op) (protocol.PushResult, error) {
+	s.seqMu.Lock()
+	defer s.seqMu.Unlock()
 	result := protocol.PushResult{Accepted: []protocol.OpSeq{}, Rejected: []protocol.Rejection{}}
 	stmts := make([]mysqlite.Statement, 0, len(ops))
 	valid := make([]protocol.Op, 0, len(ops))
@@ -490,6 +503,18 @@ func (s *Store) RecordBlob(ctx context.Context, sha string, size int64) error {
 		"INSERT INTO blob(sha256, bytes, created_at) VALUES(?, ?, ?) ON CONFLICT(sha256) DO NOTHING",
 		sha, size, time.Now().UnixMicro())
 	return err
+}
+
+// BlobCount is the number of stored attachment blobs.
+func (s *Store) BlobCount(ctx context.Context) (int, error) {
+	rows, err := s.db.Query(ctx, "SELECT COUNT(*) FROM blob")
+	if err != nil {
+		return 0, err
+	}
+	if len(rows.Values) == 0 || len(rows.Values[0]) == 0 {
+		return 0, nil
+	}
+	return int(asInt(rows.Values[0][0])), nil
 }
 
 // BlobBytes is the attachment storage this workspace uses.

@@ -15,6 +15,8 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,6 +40,13 @@ func main() {
 	backupDir := flag.String("backup-dir", "", "write automatic backups here; empty disables them")
 	backupEvery := flag.Duration("backup-every", 24*time.Hour, "how often to write an automatic backup")
 	backupKeep := flag.Int("backup-keep", 7, "how many automatic backups to keep")
+	emailSMTPHost := flag.String("email-smtp-host", os.Getenv("MALLOWEN_EMAIL_SMTP_HOST"), "SMTP host for email reminders; empty disables email")
+	emailSMTPPort := flag.Int("email-smtp-port", envInt("MALLOWEN_EMAIL_SMTP_PORT", 587), "SMTP port")
+	emailSMTPUser := flag.String("email-smtp-user", os.Getenv("MALLOWEN_EMAIL_SMTP_USER"), "SMTP username")
+	emailSMTPPass := flag.String("email-smtp-pass", os.Getenv("MALLOWEN_EMAIL_SMTP_PASSWORD"), "SMTP password (prefer MALLOWEN_EMAIL_SMTP_PASSWORD)")
+	emailFrom := flag.String("email-from", os.Getenv("MALLOWEN_EMAIL_FROM"), "From address, for example Mallowen <reminders@example.com>")
+	emailTLS := flag.String("email-smtp-tls", envDefault("MALLOWEN_EMAIL_SMTP_TLS", "starttls"), "SMTP TLS mode: starttls, tls or none")
+	adminToken := flag.String("admin-token", os.Getenv("MALLOWEN_ADMIN_TOKEN"), "token for the /admin operations panel; empty disables it")
 	flag.Parse()
 
 	if *restorePath != "" {
@@ -117,11 +126,31 @@ func main() {
 		log.Fatalf("start relay: %v", err)
 	}
 	server.SetBlobQuota(*blobQuota)
+	server.SetAdminToken(*adminToken)
+	server.SetBackupConfig(*backupDir, *backupEvery, *backupKeep)
+	if host := strings.TrimSpace(*emailSMTPHost); host != "" {
+		sender, err := relay.NewSMTPSender(relay.SMTPConfig{
+			Host: host, Port: *emailSMTPPort, Username: *emailSMTPUser,
+			Password: *emailSMTPPass, From: *emailFrom, TLSMode: *emailTLS,
+		})
+		if err != nil {
+			log.Fatalf("configure email: %v", err)
+		}
+		server.SetEmailSender(sender, *emailFrom)
+	}
 
 	fmt.Printf("Mallowen sync relay\n  workspace: %s\n  database:  %s\n  blobs:     %s\n  listening: %s\n",
 		store.WorkspaceID(), *dbPath, *blobDir, *addr)
 	if *backupDir != "" {
 		fmt.Printf("  backups:   %s every %s, keeping %d\n", *backupDir, *backupEvery, *backupKeep)
+	}
+	if strings.TrimSpace(*emailSMTPHost) != "" {
+		fmt.Printf("  email:     %s:%d from %s\n", strings.TrimSpace(*emailSMTPHost), *emailSMTPPort, *emailFrom)
+	}
+	if strings.TrimSpace(*adminToken) != "" {
+		fmt.Printf("  admin:     http://%s/admin\n", *addr)
+	} else {
+		fmt.Printf("  admin:     disabled (set -admin-token or MALLOWEN_ADMIN_TOKEN)\n")
 	}
 	if *cert == "" && *key == "" && !loopback(*addr) {
 		fmt.Printf("warning: listening without TLS; put a TLS proxy in front of it\n")
@@ -136,8 +165,9 @@ func main() {
 	stopCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *backupDir != "" {
-		go relay.BackupLoop(stopCtx, store, *blobDir, *backupDir, *backupEvery, *backupKeep, logger)
+		go server.RunBackupLoop(stopCtx)
 	}
+	go server.RunEmailWorker(stopCtx)
 	go func() {
 		<-stopCtx.Done()
 		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -174,6 +204,25 @@ func newToken() string {
 		log.Fatalf("generate token: %v", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+func envDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil {
+		log.Fatalf("%s must be an integer", key)
+	}
+	return n
 }
 
 func loopback(addr string) bool {

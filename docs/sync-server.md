@@ -51,6 +51,58 @@ This prints another token and exits without starting the server.
 | -backup-dir | empty | write automatic backups here; empty disables them |
 | -backup-every | 24h | interval between automatic backups |
 | -backup-keep | 7 | automatic backups to keep |
+| -email-smtp-host | $MALLOWEN_EMAIL_SMTP_HOST | SMTP host for email reminders; empty disables email |
+| -email-smtp-port | 587 | SMTP port |
+| -email-smtp-user | $MALLOWEN_EMAIL_SMTP_USER | SMTP username |
+| -email-smtp-pass | $MALLOWEN_EMAIL_SMTP_PASSWORD | SMTP password (prefer the environment variable) |
+| -email-from | $MALLOWEN_EMAIL_FROM | From address, for example `Mallowen <reminders@example.com>` |
+| -email-smtp-tls | starttls | SMTP TLS mode: `starttls`, `tls` (port 465) or `none` |
+| -admin-token | $MALLOWEN_ADMIN_TOKEN | token for the optional `/admin` operations panel; empty disables it |
+
+## Admin panel
+
+Set `MALLOWEN_ADMIN_TOKEN` (or `-admin-token`) to enable a lightweight
+single-page operations panel at `/admin`. When the token is empty, `/admin`
+returns 404 and nothing is exposed. The panel is embedded in the relay
+binary with no frontend build chain and no external assets.
+
+The panel shows server health and metrics, sync/storage counts, backup
+status with a "Backup now" button, email reminder status with a "Send test
+email" button and recent delivery records, and the device list with a
+revoke action. It never shows todo content, attachment bytes, device tokens,
+SMTP passwords or the admin token.
+
+Security:
+
+- Login is a POST form that exchanges the admin token for an HttpOnly,
+  SameSite=Strict session cookie; the token is never put in a URL or log.
+- Login attempts are rate limited per client address.
+- Every mutating request requires the session's `X-Admin-CSRF` token.
+- The panel sends a strict Content-Security-Policy and is meant to be used
+  over loopback or behind a TLS reverse proxy.
+- Sessions live in memory for 12 hours and are cleared on relay restart.
+
+## Email reminders
+
+Email reminders are optional. Without `-email-smtp-host` the relay reports
+`server_ready: false` and clients keep the email switch disabled. The full
+API is in `docs/email-reminders-v1.md`.
+
+The relay stores a workspace email config, verified recipient, future
+reminder schedule and delivery log in SQLite (schema version 3). A single
+background worker polls every 15 seconds, claims due deliveries atomically,
+sends via SMTP and retries failures with backoff (at most five attempts).
+Reminder times are computed by the client; the relay only sends at `fire_at`
+and deduplicates on `(workspace_id, reminder_id, fire_at)`.
+
+Two content modes exist: `generic` (default) sends no task content and the
+relay never stores titles or notes; `full` opts in to sending the title,
+note and project in plaintext for the email. SMTP credentials stay in the
+server environment and are never exposed through the API.
+
+For Docker Compose set `MALLOWEN_EMAIL_SMTP_HOST`, `MALLOWEN_EMAIL_SMTP_PORT`,
+`MALLOWEN_EMAIL_SMTP_USER`, `MALLOWEN_EMAIL_SMTP_PASSWORD`,
+`MALLOWEN_EMAIL_SMTP_TLS` and `MALLOWEN_EMAIL_FROM` in the environment.
 
 ## TLS
 
@@ -112,7 +164,7 @@ address as the sync server.
 - "GET /healthz" returns "ok" without authentication.
 - "GET /metrics" returns process-local Prometheus text counters (requests,
   5xx errors, in-flight requests, ops pushed/pulled, blobs uploaded/downloaded,
-  uptime) without authentication.
+  uptime, emails sent/failed) without authentication.
 - Every response carries "X-Request-Id"; a client-supplied one is echoed when
   short and printable, otherwise the relay generates one. Access and error
   logs are JSON lines with request_id, method, path, status, duration_ms,
@@ -137,6 +189,10 @@ address as the sync server.
 - Rate limits: pairing claims are limited per address and per code, pairing
   completion polls use a separate address limit, and authenticated
   requests per device. Over-limit calls return 429 rate_limited.
+- "GET/PUT /v1/email/config", "POST /v1/email/verify" and
+  "/v1/email/verify/confirm" configure and verify the reminder recipient;
+  "GET/PUT /v1/email/reminders", "GET /v1/email/deliveries" and
+  "POST /v1/email/test" manage the schedule, delivery log and test emails.
 - "PUT /v1/snapshot" stores a snapshot a client produced; "GET" and "HEAD"
   serve it with the sequence it covers. The relay never opens the file, so it
   holds no todo semantics and stores E2EE ciphertext unchanged. A new device

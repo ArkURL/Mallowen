@@ -58,6 +58,29 @@ type Server struct {
 	gcGrace   time.Duration
 	gcMu      sync.Mutex
 	lastGC    time.Time
+	// Email reminders are optional; emailSender is nil when SMTP is not
+	// configured. emailMu serializes the worker's queue processing.
+	emailSender   EmailSender
+	emailFrom     string
+	emailInterval time.Duration
+	emailMu       sync.Mutex
+	emailMinute   *rateLimiter
+	emailHour     *rateLimiter
+	emailConfirm  *rateLimiter
+	// Admin panel state; empty adminToken disables /admin entirely.
+	adminToken    string
+	adminMu       sync.Mutex
+	adminSessions map[string]adminSession
+	adminLimit    *rateLimiter
+	// Backup loop state, shared with the admin panel.
+	backupMu       sync.Mutex
+	backupDir      string
+	backupEvery    time.Duration
+	backupKeep     int
+	backupRunning  bool
+	lastBackupAt   int64
+	lastBackupFile string
+	lastBackupErr  string
 }
 
 // serverMetrics holds process-local counters exposed at /metrics.
@@ -69,6 +92,8 @@ type serverMetrics struct {
 	opsPulled       atomic.Int64
 	blobsUploaded   atomic.Int64
 	blobsDownloaded atomic.Int64
+	emailsSent      atomic.Int64
+	emailsFailed    atomic.Int64
 }
 
 // New builds a server over store, writing blobs under dir. A zero maxBlob
@@ -99,6 +124,11 @@ func New(store *Store, dir string, maxBlob int64, logger *log.Logger) (*Server, 
 		apiLimit:      newRateLimiter(100, 200),
 		blobQuota:     DefaultBlobQuota,
 		gcGrace:       7 * 24 * time.Hour,
+		emailMinute:   newRateLimiter(1.0/60.0, 1),
+		emailHour:     newRateLimiter(5.0/3600.0, 5),
+		emailConfirm:  newRateLimiter(10.0/60.0, 10),
+		adminSessions: map[string]adminSession{},
+		adminLimit:    newRateLimiter(0.2, 5),
 	}
 	s.handler = s.routes()
 	return s, nil
@@ -127,6 +157,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/devices", s.devices)
 	mux.HandleFunc("/v1/devices/", s.devices)
 	mux.HandleFunc("/v1/key", s.workspaceKey)
+	mux.HandleFunc("/v1/email", s.email)
+	mux.HandleFunc("/v1/email/", s.email)
+	mux.HandleFunc("/admin", s.admin)
+	mux.HandleFunc("/admin/", s.admin)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "unknown endpoint")
 	})
@@ -158,6 +192,8 @@ func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	writeMetric("mallowen_relay_ops_pulled_total", "Operations served to clients.", "counter", s.metrics.opsPulled.Load())
 	writeMetric("mallowen_relay_blobs_uploaded_total", "New blobs stored.", "counter", s.metrics.blobsUploaded.Load())
 	writeMetric("mallowen_relay_blobs_downloaded_total", "Blob downloads served.", "counter", s.metrics.blobsDownloaded.Load())
+	writeMetric("mallowen_relay_email_sent_total", "Email reminders sent.", "counter", s.metrics.emailsSent.Load())
+	writeMetric("mallowen_relay_email_failed_total", "Email delivery attempts that failed.", "counter", s.metrics.emailsFailed.Load())
 	writeMetric("mallowen_relay_up_seconds", "Seconds since the relay started.", "gauge", int64(time.Since(s.started).Seconds()))
 }
 
@@ -1070,14 +1106,19 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 }
 
 type errorBody struct {
-	Error   string `json:"error"`
-	Message string `json:"message,omitempty"`
+	Error   string         `json:"error"`
+	Message string         `json:"message,omitempty"`
+	Details map[string]any `json:"details,omitempty"`
 }
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
+	writeErrorDetails(w, status, code, message, nil)
+}
+
+func writeErrorDetails(w http.ResponseWriter, status int, code, message string, details map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(errorBody{Error: code, Message: message})
+	_ = json.NewEncoder(w).Encode(errorBody{Error: code, Message: message, Details: details})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

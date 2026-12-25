@@ -217,6 +217,7 @@ func (u *uiApp) finishSync(result app.SyncResult, err error) {
 				u.syncError = u.errorText(err)
 			}
 		}
+		u.syncEmailReminders()
 	}
 	if u.win != nil {
 		u.win.Invalidate()

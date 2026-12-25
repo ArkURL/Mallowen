@@ -30,6 +30,7 @@
 
 # locally built binaries
 /mallowen
+/mallowen-sync
 
 # machine-local agent notes (also listed in .git/info/exclude)
 AGENTS.local.md

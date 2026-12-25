@@ -16,6 +16,9 @@ This document is the concrete wire contract for the self-hosted Mallowen relay. 
   and snapshots with a workspace keyring distributed during pairing. A manual
   token connection without a keyring speaks plaintext.
 - TLS is required in production.
+- Email reminders are an optional extension defined separately in
+  `docs/email-reminders-v1.md`; a relay without SMTP configured reports
+  `server_ready: false` and keeps all other v1 endpoints unchanged.
 
 ## 2. Conventions
 
