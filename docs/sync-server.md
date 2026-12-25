@@ -60,6 +60,8 @@ This prints another token and exits without starting the server.
 | -email-smtp-tls | starttls | SMTP TLS mode: `starttls`, `tls` (port 465) or `none` |
 | -email-resend-key | $MALLOWEN_RESEND_API_KEY (fallback $RESEND_API_KEY) | Resend API key (prefer the environment variable) |
 | -email-resend-base-url | $MALLOWEN_EMAIL_RESEND_BASE_URL | Resend API base URL; empty uses `https://api.resend.com` |
+| -wxpusher | $MALLOWEN_WXPUSHER | enable the WxPusher reminder channel (default `true`) |
+| -wxpusher-base-url | $MALLOWEN_WXPUSHER_BASE_URL | WxPusher API base URL; empty uses `https://wxpusher.zjiecode.com` |
 | -admin-token | $MALLOWEN_ADMIN_TOKEN | token for the optional `/admin` operations panel; empty disables it |
 
 ## Admin panel
@@ -70,10 +72,11 @@ returns 404 and nothing is exposed. The panel is embedded in the relay
 binary with no frontend build chain and no external assets.
 
 The panel shows server health and metrics, sync/storage counts, backup
-status with a "Backup now" button, email reminder status with a "Send test
-email" button and recent delivery records, and the device list with a
-revoke action. It never shows todo content, attachment bytes, device tokens,
-SMTP passwords or the admin token.
+status with a "Backup now" button, email and WxPusher reminder status with a
+"Send test email" button and recent delivery records (with a channel column),
+and the device list with a revoke action. It never shows todo content,
+attachment bytes, device tokens, SMTP passwords, SPT tokens or the admin
+token.
 
 Security:
 
@@ -85,30 +88,34 @@ Security:
   over loopback or behind a TLS reverse proxy.
 - Sessions live in memory for 12 hours and are cleared on relay restart.
 
-## Email reminders
+## Email and WxPusher reminders
 
-Email reminders are optional. Without an email provider configured the relay
-reports `server_ready: false` and clients keep the email switch disabled. The
-full API is in `docs/email-reminders-v1.md`.
+Reminders are optional. Without an email provider configured, the email
+channel reports `server_ready: false` and clients keep its switch disabled.
+The full API is in `docs/email-reminders-v1.md`.
 
-The relay stores a workspace email config, verified recipient, future
-reminder schedule and delivery log in SQLite (schema version 3). A single
-background worker polls every 15 seconds, claims due deliveries atomically,
-sends through the configured provider and retries transient failures with
-backoff (at most five attempts). Permanent provider errors (for example an
-invalid recipient) fail the delivery immediately. Reminder times are computed
-by the client; the relay only sends at `fire_at` and deduplicates on
-`(workspace_id, reminder_id, fire_at)`. Each reminder send carries the
-delivery ID as an idempotency key so provider retries do not duplicate mail.
+The relay stores a workspace email config, WxPusher config, verified
+recipient, future reminder schedule and delivery log in SQLite (schema
+version 4). A single background worker polls every 15 seconds, claims due
+deliveries atomically, sends through the delivery's channel and retries
+transient failures with backoff (at most five attempts). Permanent provider
+errors (for example an invalid recipient) fail the delivery immediately.
+Reminder times are computed by the client; the relay only sends at `fire_at`
+and deduplicates on `(workspace_id, reminder_id, fire_at, channel)`. Each
+email reminder send carries the delivery ID as an idempotency key so provider
+retries do not duplicate mail.
 
-Two content modes exist: `generic` (default) sends no task content and the
-relay never stores titles or notes; `full` opts in to sending the title,
-note and project in plaintext for the email. Email credentials stay in the
-server environment and are never exposed through the API.
+Each reminder can be delivered to every enabled channel, and each channel has
+its own content mode. Two content modes exist: `generic` (default) sends no
+task content and the relay never stores titles or notes; `full` opts in to
+sending the title, note and project in plaintext for that channel. Email and
+WxPusher credentials stay in the server or workspace config and are never
+exposed through the API (WxPusher responses only return `spt_configured` and
+a short hint).
 
 ### Providers
 
-`-email-provider` selects the sender. In `auto` mode (default) the relay
+`-email-provider` selects the email sender. In `auto` mode (default) the relay
 chooses Resend when an API key is set and either no SMTP host is configured or
 the SMTP host is `smtp.resend.com`; otherwise it uses SMTP. Set `smtp` or
 `resend` explicitly to override.
@@ -121,11 +128,19 @@ MALLOWEN_EMAIL_FROM='Mallowen <reminders@example.com>' \
 mallowen-sync -addr 127.0.0.1:8787
 ~~~
 
+WxPusher is enabled by default (`-wxpusher=false` or
+`MALLOWEN_WXPUSHER=false` disables the channel). Users configure their SPT
+token in the desktop app's Notifications settings; the relay calls the
+simple-push API (`POST /api/send/message/simple-push`). The sender layer also
+reserves standard appToken mode (`WxPusherSenderConfig.Mode = "app"`) for
+later use; it is not exposed in the workspace API yet.
+
 For Docker Compose set `MALLOWEN_EMAIL_PROVIDER`, `MALLOWEN_EMAIL_SMTP_HOST`,
 `MALLOWEN_EMAIL_SMTP_PORT`, `MALLOWEN_EMAIL_SMTP_USER`,
 `MALLOWEN_EMAIL_SMTP_PASSWORD`, `MALLOWEN_EMAIL_SMTP_TLS`,
-`MALLOWEN_EMAIL_FROM`, `MALLOWEN_RESEND_API_KEY` and optionally
-`MALLOWEN_EMAIL_RESEND_BASE_URL` in the environment.
+`MALLOWEN_EMAIL_FROM`, `MALLOWEN_RESEND_API_KEY`,
+`MALLOWEN_EMAIL_RESEND_BASE_URL`, `MALLOWEN_WXPUSHER` and
+`MALLOWEN_WXPUSHER_BASE_URL` in the environment.
 
 ## TLS
 

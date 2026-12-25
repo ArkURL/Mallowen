@@ -49,6 +49,8 @@ func main() {
 	emailTLS := flag.String("email-smtp-tls", envDefault("MALLOWEN_EMAIL_SMTP_TLS", "starttls"), "SMTP TLS mode: starttls, tls or none")
 	emailResendKey := flag.String("email-resend-key", envDefault("MALLOWEN_RESEND_API_KEY", os.Getenv("RESEND_API_KEY")), "Resend API key (prefer MALLOWEN_RESEND_API_KEY)")
 	emailResendBaseURL := flag.String("email-resend-base-url", os.Getenv("MALLOWEN_EMAIL_RESEND_BASE_URL"), "Resend API base URL; empty uses https://api.resend.com")
+	wxpusher := flag.Bool("wxpusher", envBool("MALLOWEN_WXPUSHER", true), "enable the WxPusher reminder channel")
+	wxpusherBaseURL := flag.String("wxpusher-base-url", os.Getenv("MALLOWEN_WXPUSHER_BASE_URL"), "WxPusher API base URL; empty uses https://wxpusher.zjiecode.com")
 	adminToken := flag.String("admin-token", os.Getenv("MALLOWEN_ADMIN_TOKEN"), "token for the /admin operations panel; empty disables it")
 	flag.Parse()
 
@@ -148,6 +150,13 @@ func main() {
 	if sender != nil {
 		server.SetEmailSender(sender, *emailFrom)
 	}
+	if *wxpusher {
+		wxSender, err := relay.NewWxPusherSender(relay.WxPusherSenderConfig{BaseURL: *wxpusherBaseURL})
+		if err != nil {
+			log.Fatalf("configure wxpusher: %v", err)
+		}
+		server.SetWxPusherSender(wxSender)
+	}
 
 	fmt.Printf("Mallowen sync relay\n  workspace: %s\n  database:  %s\n  blobs:     %s\n  listening: %s\n",
 		store.WorkspaceID(), *dbPath, *blobDir, *addr)
@@ -160,6 +169,11 @@ func main() {
 		} else {
 			fmt.Printf("  email:     smtp %s:%d from %s\n", strings.TrimSpace(*emailSMTPHost), *emailSMTPPort, strings.TrimSpace(*emailFrom))
 		}
+	}
+	if *wxpusher {
+		fmt.Printf("  wxpusher:  enabled\n")
+	} else {
+		fmt.Printf("  wxpusher:  disabled\n")
 	}
 	if strings.TrimSpace(*adminToken) != "" {
 		fmt.Printf("  admin:     http://%s/admin\n", *addr)
@@ -297,6 +311,17 @@ func envInt(key string, fallback int) int {
 		log.Fatalf("%s must be an integer", key)
 	}
 	return n
+}
+
+func envBool(key string, fallback bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	case "0", "false", "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func loopback(addr string) bool {

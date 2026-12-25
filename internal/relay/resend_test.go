@@ -155,9 +155,9 @@ func TestResendSenderSendReturnsClassifiedError(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = sender.Send(context.Background(), EmailMessage{To: "me@example.com", Subject: "s", Text: "t"})
-	var sendErr *EmailSendError
+	var sendErr *SendError
 	if !errors.As(err, &sendErr) {
-		t.Fatalf("error = %T %v, want *EmailSendError", err, err)
+		t.Fatalf("error = %T %v, want *SendError", err, err)
 	}
 	if sendErr.StatusCode != http.StatusUnprocessableEntity || sendErr.Code != "validation_error" || sendErr.Retryable {
 		t.Fatalf("send error = %+v", sendErr)
@@ -178,7 +178,7 @@ func TestResendSenderNetworkErrorRetryable(t *testing.T) {
 		t.Fatal(err)
 	}
 	err = sender.Send(context.Background(), EmailMessage{To: "me@example.com", Subject: "s", Text: "t"})
-	var sendErr *EmailSendError
+	var sendErr *SendError
 	if !errors.As(err, &sendErr) || !sendErr.Retryable || sendErr.StatusCode != 0 {
 		t.Fatalf("network error = %#v", err)
 	}
@@ -204,7 +204,7 @@ func TestProcessEmailQueuePermanentErrorNotRetried(t *testing.T) {
 		t.Fatalf("schedule = %d %s", status, raw)
 	}
 	forceEmailDue(t, store, "rem-bad")
-	sender.setFail(&EmailSendError{Provider: "resend", StatusCode: http.StatusUnprocessableEntity, Code: "validation_error", Message: "recipient rejected", Retryable: false})
+	sender.setFail(&SendError{Provider: "resend", StatusCode: http.StatusUnprocessableEntity, Code: "validation_error", Message: "recipient rejected", Retryable: false})
 	sender.reset()
 	if processed, err := srv.ProcessEmailQueue(ctx); err != nil || processed != 1 {
 		t.Fatalf("process = %d, %v", processed, err)

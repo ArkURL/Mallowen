@@ -45,6 +45,9 @@ v1 默认决策：
 | `GET` | `/v1/email/reminders` | 查看当前已排期的提醒 |
 | `GET` | `/v1/email/deliveries` | 查看最近发送记录和失败原因 |
 | `POST` | `/v1/email/test` | 发送测试邮件（需已验证邮箱） |
+| `GET` | `/v1/wxpusher/config` | 读取当前 workspace 的 WxPusher 配置（不返回 SPT 明文） |
+| `PUT` | `/v1/wxpusher/config` | 修改启用状态、SPT、内容模式；SPT 留空表示保持已保存令牌 |
+| `POST` | `/v1/wxpusher/test` | 发送测试推送（需已启用且已配置 SPT） |
 
 ## 3. 配置接口
 
@@ -280,7 +283,7 @@ too_many_reminders    400  单次提交的提醒数量超过上限
 
 ## 8. 服务端存储与实现要点
 
-Go relay 追加迁移（当前迁移版本 2 → 3）：
+Go relay 追加迁移（邮件表在迁移版本 3 引入；`email_delivery` 的渠道列与唯一键在迁移版本 4 调整，见第 11 节）：
 
 - `email_config`：`workspace_id`、`enabled`、`recipient`、`content_mode`、`verified_at`、验证码哈希、验证码过期时间、`updated_at`。
 - `email_reminder`：`workspace_id`、`reminder_id`、`todo_id`、`fire_at`、`due_at`、`timezone`、`title`、`body`、`project`、`status`、`updated_at`，主键 `(workspace_id, reminder_id)`。
@@ -316,3 +319,17 @@ Cloudflare relay 后续可用 Cron Trigger + 邮件发送 API 实现同一套 HT
 - `generic` 模式不保存/不发送标题正文；`full` 模式按配置发送。
 - 未验证邮箱、未配置 SMTP 时的错误响应。
 - 多设备并发提交同一计划不重复发送。
+
+## 11. WxPusher 渠道（v1）
+
+WxPusher 与邮件共用同一份提醒计划（`PUT /v1/email/reminders`）：服务端按当前启用的渠道为每条提醒分别创建投递记录（`email_delivery.channel` 为 `email` 或 `wxpusher`），每个渠道独立重试、独立记录状态，互不影响。
+
+- 配置接口：`GET/PUT /v1/wxpusher/config`、`POST /v1/wxpusher/test`。
+- `GET /v1/wxpusher/config` 返回 `enabled`、`spt_configured`、`spt_hint`（仅末 4 位）、`content_mode`、`server_ready`、`updated_at`，**不返回 SPT 明文**。
+- `PUT /v1/wxpusher/config` 的 `spt` 非空时更新令牌，留空保持已有令牌；启用但没有任何 SPT 时返回 `400 wxpusher_not_configured`；`enabled` 时服务端通道未启用返回 `503 wxpusher_unavailable`。
+- 修改 SPT 或关闭开关会取消该渠道的待发送投递；若提醒还有邮件渠道的待发送投递，则提醒仍保留在待发送列表。
+- 内容模式同样为 `generic`（默认，不保存/不发送任务内容）和 `full`（标题/备注/项目明文）；每个渠道按自己的内容模式存储和发送，互不泄漏。
+- 第一版使用 SPT 简单推送 `POST /api/send/message/simple-push`（`summary` + `content`，`contentType=1`）；发送器层预留标准 appToken 模式（`POST /api/send/message`，`appToken` + `uids`），当前不通过 workspace API 暴露。
+- 错误码：`wxpusher_not_configured`（400）、`wxpusher_disabled`（409）、`wxpusher_unavailable`（503）；测试推送与邮件共用每分钟 1 次限流。
+- 迁移版本 4：新增 `wxpusher_config` 表；`email_delivery` 增加 `channel` 列并把唯一键改为 `(workspace_id, reminder_id, fire_at, channel)`。
+- 运维面板 `/admin` 展示 WxPusher 状态卡片，投递记录带渠道列；指标新增 `mallowen_relay_wxpusher_sent_total` / `mallowen_relay_wxpusher_failed_total`。

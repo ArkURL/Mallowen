@@ -37,9 +37,9 @@ type ResendSender struct {
 	client     *http.Client
 }
 
-// EmailSendError classifies a provider send failure so callers can decide
+// SendError classifies a provider send failure so callers can decide
 // whether a retry can help.
-type EmailSendError struct {
+type SendError struct {
 	Provider   string
 	StatusCode int
 	Code       string
@@ -47,7 +47,7 @@ type EmailSendError struct {
 	Retryable  bool
 }
 
-func (e *EmailSendError) Error() string {
+func (e *SendError) Error() string {
 	provider := e.Provider
 	if provider == "" {
 		provider = "email"
@@ -146,7 +146,7 @@ func (s *ResendSender) Send(ctx context.Context, msg EmailMessage) error {
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return &EmailSendError{
+		return &SendError{
 			Provider:  "resend",
 			Message:   err.Error(),
 			Retryable: ctx.Err() == nil,
@@ -160,8 +160,8 @@ func (s *ResendSender) Send(ctx context.Context, msg EmailMessage) error {
 	return resendAPIError(resp.StatusCode, body)
 }
 
-func resendAPIError(status int, body []byte) *EmailSendError {
-	e := &EmailSendError{
+func resendAPIError(status int, body []byte) *SendError {
+	e := &SendError{
 		Provider:   "resend",
 		StatusCode: status,
 		Retryable:  status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500,

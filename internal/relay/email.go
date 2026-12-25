@@ -31,6 +31,7 @@ const (
 )
 
 var ErrEmailUnavailable = errors.New("relay: email service is unavailable")
+var ErrWxPusherUnavailable = errors.New("relay: WxPusher service is unavailable")
 
 var emailRetryDelays = []time.Duration{
 	time.Minute,
@@ -122,37 +123,62 @@ func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 				continue
 			}
 			processed++
-			cfg, err := s.store.EmailConfig(ctx)
-			if err != nil {
-				return processed, err
-			}
-			if !cfg.Enabled || !cfg.Verified() || cfg.Recipient != row.Recipient {
-				if err := s.store.FinishEmailDelivery(ctx, row, "canceled", "email configuration changed", int(row.Attempts), 0, time.Now().UnixMicro()); err != nil {
+			var sendErr error
+			isWx := row.Channel == channelWxPusher
+			if isWx {
+				wx, err := s.store.WxPusherConfig(ctx)
+				if err != nil {
 					return processed, err
 				}
-				continue
+				if !wx.Enabled || !wx.Configured() || wxPusherSPTHint(wx.SPT) != row.Recipient {
+					if err := s.store.FinishEmailDelivery(ctx, row, "canceled", "WxPusher configuration changed", int(row.Attempts), 0, time.Now().UnixMicro()); err != nil {
+						return processed, err
+					}
+					continue
+				}
+				summary, content := buildWxPusherMessage(row)
+				sendErr = s.sendWxPusher(ctx, wx.SPT, summary, content)
+			} else {
+				cfg, err := s.store.EmailConfig(ctx)
+				if err != nil {
+					return processed, err
+				}
+				if !cfg.Enabled || !cfg.Verified() || cfg.Recipient != row.Recipient {
+					if err := s.store.FinishEmailDelivery(ctx, row, "canceled", "email configuration changed", int(row.Attempts), 0, time.Now().UnixMicro()); err != nil {
+						return processed, err
+					}
+					continue
+				}
+				subject, text := buildReminderEmail(row, cfg)
+				sendErr = s.sendEmail(ctx, EmailMessage{
+					To: row.Recipient, Subject: subject, Text: text, IdempotencyKey: row.ID,
+				})
 			}
-			subject, text := buildReminderEmail(row, cfg)
-			err = s.sendEmail(ctx, EmailMessage{
-				To: row.Recipient, Subject: subject, Text: text, IdempotencyKey: row.ID,
-			})
 			now := time.Now().UnixMicro()
-			if err == nil {
-				s.metrics.emailsSent.Add(1)
+			if sendErr == nil {
+				if isWx {
+					s.metrics.wxpusherSent.Add(1)
+				} else {
+					s.metrics.emailsSent.Add(1)
+				}
 				if ferr := s.store.FinishEmailDelivery(ctx, row, "sent", "", int(row.Attempts)+1, 0, now); ferr != nil {
 					return processed, ferr
 				}
 				continue
 			}
-			s.metrics.emailsFailed.Add(1)
+			if isWx {
+				s.metrics.wxpusherFailed.Add(1)
+			} else {
+				s.metrics.emailsFailed.Add(1)
+			}
 			attempts := int(row.Attempts) + 1
-			errText := truncateEmailError(err.Error())
+			errText := truncateEmailError(sendErr.Error())
 			status := "failed"
 			nextAt := int64(0)
 			retryable := true
-			var sendErr *EmailSendError
-			if errors.As(err, &sendErr) {
-				retryable = sendErr.Retryable
+			var classified *SendError
+			if errors.As(sendErr, &classified) {
+				retryable = classified.Retryable
 			}
 			if attempts < maxEmailAttempts && retryable {
 				status = "pending"
@@ -162,7 +188,7 @@ func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 			if ferr := s.store.FinishEmailDelivery(ctx, row, status, errText, attempts, nextAt, now); ferr != nil {
 				return processed, ferr
 			}
-			s.logger.Error("email delivery failed", "reminder_id", row.ReminderID, "attempt", attempts, "error", errText)
+			s.logger.Error("reminder delivery failed", "channel", row.Channel, "reminder_id", row.ReminderID, "attempt", attempts, "error", errText)
 		}
 		if len(rows) < batch {
 			return processed, nil
@@ -177,6 +203,44 @@ func (s *Server) sendEmail(ctx context.Context, msg EmailMessage) error {
 	sendCtx, cancel := context.WithTimeout(ctx, emailSendTimeout)
 	defer cancel()
 	return s.emailSender.Send(sendCtx, msg)
+}
+
+func (s *Server) sendWxPusher(ctx context.Context, spt, summary, content string) error {
+	if s.wxSender == nil {
+		return ErrWxPusherUnavailable
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, emailSendTimeout)
+	defer cancel()
+	return s.wxSender.Send(sendCtx, WxPusherMessage{SPT: spt, Summary: summary, Content: content})
+}
+
+func buildWxPusherMessage(row EmailDeliveryRow) (summary, content string) {
+	loc := time.UTC
+	if row.Timezone != "" {
+		if l, err := time.LoadLocation(row.Timezone); err == nil {
+			loc = l
+		}
+	}
+	when := time.UnixMicro(row.FireAt).In(loc).Format("2006-01-02 15:04 MST")
+	if row.ContentMode == protocol.EmailContentFull && row.Title != "" {
+		summary = "Mallowen reminder: " + row.Title
+		var b strings.Builder
+		fmt.Fprintf(&b, "Reminder: %s\n", row.Title)
+		if row.Project != "" {
+			fmt.Fprintf(&b, "Project: %s\n", row.Project)
+		}
+		fmt.Fprintf(&b, "Time: %s\n", when)
+		if row.DueAt != 0 {
+			fmt.Fprintf(&b, "Due: %s\n", time.UnixMicro(row.DueAt).In(loc).Format("2006-01-02 15:04 MST"))
+		}
+		if strings.TrimSpace(row.Body) != "" {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(row.Body))
+		}
+		b.WriteString("\n— Mallowen")
+		return summary, b.String()
+	}
+	return "Mallowen reminder",
+		fmt.Sprintf("You have a Mallowen reminder scheduled for %s.\n\nOpen Mallowen on your Mac to view the task.\n\n— Mallowen\n", when)
 }
 
 func buildReminderEmail(row EmailDeliveryRow, cfg EmailConfigRow) (subject, text string) {

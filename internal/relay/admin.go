@@ -334,17 +334,19 @@ func (s *Server) adminFail(w http.ResponseWriter, err error) {
 }
 
 type adminServerStatus struct {
-	UptimeSeconds      int64  `json:"uptime_seconds"`
-	GoVersion          string `json:"go_version"`
-	SchemaVersion      int    `json:"schema_version"`
-	RequestsTotal      int64  `json:"requests_total"`
-	RequestErrorsTotal int64  `json:"request_errors_total"`
-	OpsPushedTotal     int64  `json:"ops_pushed_total"`
-	OpsPulledTotal     int64  `json:"ops_pulled_total"`
-	BlobsUploadedTotal int64  `json:"blobs_uploaded_total"`
-	BlobsDownloaded    int64  `json:"blobs_downloaded_total"`
-	EmailsSentTotal    int64  `json:"emails_sent_total"`
-	EmailsFailedTotal  int64  `json:"emails_failed_total"`
+	UptimeSeconds       int64  `json:"uptime_seconds"`
+	GoVersion           string `json:"go_version"`
+	SchemaVersion       int    `json:"schema_version"`
+	RequestsTotal       int64  `json:"requests_total"`
+	RequestErrorsTotal  int64  `json:"request_errors_total"`
+	OpsPushedTotal      int64  `json:"ops_pushed_total"`
+	OpsPulledTotal      int64  `json:"ops_pulled_total"`
+	BlobsUploadedTotal  int64  `json:"blobs_uploaded_total"`
+	BlobsDownloaded     int64  `json:"blobs_downloaded_total"`
+	EmailsSentTotal     int64  `json:"emails_sent_total"`
+	EmailsFailedTotal   int64  `json:"emails_failed_total"`
+	WxPusherSentTotal   int64  `json:"wxpusher_sent_total"`
+	WxPusherFailedTotal int64  `json:"wxpusher_failed_total"`
 }
 
 type adminSnapshotStatus struct {
@@ -373,11 +375,22 @@ type adminEmailStatus struct {
 	NextFireAt  int64  `json:"next_fire_at,omitempty"`
 }
 
+type adminWxPusherStatus struct {
+	ServerReady   bool   `json:"server_ready"`
+	Enabled       bool   `json:"enabled"`
+	SPTConfigured bool   `json:"spt_configured"`
+	SPTHint       string `json:"spt_hint,omitempty"`
+	ContentMode   string `json:"content_mode"`
+	Pending       int    `json:"pending"`
+	NextFireAt    int64  `json:"next_fire_at,omitempty"`
+}
+
 type adminStatusResponse struct {
-	Server adminServerStatus `json:"server"`
-	Sync   adminSyncStatus   `json:"sync"`
-	Backup BackupStatus      `json:"backup"`
-	Email  adminEmailStatus  `json:"email"`
+	Server   adminServerStatus   `json:"server"`
+	Sync     adminSyncStatus     `json:"sync"`
+	Backup   BackupStatus        `json:"backup"`
+	Email    adminEmailStatus    `json:"email"`
+	WxPusher adminWxPusherStatus `json:"wxpusher"`
 }
 
 func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
@@ -428,7 +441,17 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 		s.adminFail(w, err)
 		return
 	}
-	reminders, err := s.store.EmailReminders(ctx)
+	wxCfg, err := s.store.WxPusherConfig(ctx)
+	if err != nil {
+		s.adminFail(w, err)
+		return
+	}
+	emailPending, emailNext, err := s.store.PendingDeliverySummary(ctx, channelEmail)
+	if err != nil {
+		s.adminFail(w, err)
+		return
+	}
+	wxPending, wxNext, err := s.store.PendingDeliverySummary(ctx, channelWxPusher)
 	if err != nil {
 		s.adminFail(w, err)
 		return
@@ -441,13 +464,19 @@ func (s *Server) adminStatus(w http.ResponseWriter, r *http.Request) {
 			OpsPushedTotal: s.metrics.opsPushed.Load(), OpsPulledTotal: s.metrics.opsPulled.Load(),
 			BlobsUploadedTotal: s.metrics.blobsUploaded.Load(), BlobsDownloaded: s.metrics.blobsDownloaded.Load(),
 			EmailsSentTotal: s.metrics.emailsSent.Load(), EmailsFailedTotal: s.metrics.emailsFailed.Load(),
+			WxPusherSentTotal: s.metrics.wxpusherSent.Load(), WxPusherFailedTotal: s.metrics.wxpusherFailed.Load(),
 		},
 		Sync:   syncStatus,
 		Backup: s.BackupStatus(),
 		Email: adminEmailStatus{
 			ServerReady: s.emailSender != nil, Enabled: cfg.Enabled, Recipient: cfg.Recipient,
 			ContentMode: cfg.ContentMode, Verified: cfg.Verified(), From: s.emailFrom,
-			Pending: len(reminders.Reminders), NextFireAt: reminders.NextFireAt,
+			Pending: emailPending, NextFireAt: emailNext,
+		},
+		WxPusher: adminWxPusherStatus{
+			ServerReady: s.wxSender != nil, Enabled: wxCfg.Enabled,
+			SPTConfigured: wxCfg.Configured(), SPTHint: wxPusherSPTHint(wxCfg.SPT),
+			ContentMode: wxCfg.ContentMode, Pending: wxPending, NextFireAt: wxNext,
 		},
 	}
 	writeAdminJSON(w, http.StatusOK, resp)

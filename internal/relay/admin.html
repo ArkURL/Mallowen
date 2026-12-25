@@ -55,11 +55,15 @@ table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:8px 7px;t
       <div class="kv" id="email-kv"></div>
       <div class="actions"><button id="email-test-btn" type="button">发送测试邮件</button></div>
     </section>
+    <section class="card">
+      <h2>WxPusher 提醒 <span id="wx-pill" class="pill"></span></h2>
+      <div class="kv" id="wx-kv"></div>
+    </section>
   </div>
   <section class="card">
     <h2>邮件投递记录 <button id="refresh-deliveries-btn" type="button">刷新</button></h2>
     <div class="wrap"><table>
-      <thead><tr><th>触发时间</th><th>收件人</th><th>状态</th><th>尝试</th><th>发送时间</th><th>错误</th></tr></thead>
+      <thead><tr><th>触发时间</th><th>渠道</th><th>收件人</th><th>状态</th><th>尝试</th><th>发送时间</th><th>错误</th></tr></thead>
       <tbody id="deliveries-body"></tbody>
     </table></div>
   </section>
@@ -144,7 +148,7 @@ window.__ADMIN_CSRF__ = "{{.CSRF}}";
     return data;
   }
   function renderStatus(s) {
-    var srv = s.server || {}, sync = s.sync || {}, backup = s.backup || {}, email = s.email || {};
+    var srv = s.server || {}, sync = s.sync || {}, backup = s.backup || {}, email = s.email || {}, wx = s.wxpusher || {};
     document.getElementById("server-kv").innerHTML = kv([
       ["运行时长", esc(fmtDuration(srv.uptime_seconds))],
       ["Go 版本", esc(srv.go_version)],
@@ -153,7 +157,8 @@ window.__ADMIN_CSRF__ = "{{.CSRF}}";
       ["5xx 错误", esc(srv.request_errors_total)],
       ["Ops 推送/拉取", esc(srv.ops_pushed_total) + " / " + esc(srv.ops_pulled_total)],
       ["附件上传/下载", esc(srv.blobs_uploaded_total) + " / " + esc(srv.blobs_downloaded_total)],
-      ["邮件成功/失败", esc(srv.emails_sent_total) + " / " + esc(srv.emails_failed_total)]
+      ["邮件成功/失败", esc(srv.emails_sent_total) + " / " + esc(srv.emails_failed_total)],
+      ["WxPusher 成功/失败", esc(srv.wxpusher_sent_total) + " / " + esc(srv.wxpusher_failed_total)]
     ]);
     var snap = sync.snapshot ? ("seq " + esc(sync.snapshot.seq) + " · " + esc(fmtTime(sync.snapshot.created_at))) : "暂无";
     document.getElementById("sync-kv").innerHTML = kv([
@@ -190,19 +195,34 @@ window.__ADMIN_CSRF__ = "{{.CSRF}}";
       ["下一封", esc(fmtTime(email.next_fire_at))]
     ]);
     document.getElementById("email-test-btn").disabled = !email.server_ready || !email.enabled || !email.verified;
+    var wp = document.getElementById("wx-pill");
+    if (!wx.server_ready) { wp.textContent = "未启用"; wp.className = "pill"; }
+    else if (!wx.enabled) { wp.textContent = "已关闭"; wp.className = "pill"; }
+    else if (!wx.spt_configured) { wp.textContent = "未配置"; wp.className = "pill warn"; }
+    else { wp.textContent = "运行中"; wp.className = "pill ok"; }
+    document.getElementById("wx-kv").innerHTML = kv([
+      ["服务端", wx.server_ready ? pill("已就绪", "ok") : pill("未启用")],
+      ["启用", wx.enabled ? "是" : "否"],
+      ["SPT", wx.spt_configured ? esc(wx.spt_hint || "已配置") : "未配置"],
+      ["内容模式", wx.content_mode === "full" ? "完整内容（明文）" : "通用提醒"],
+      ["待发送", esc(wx.pending)],
+      ["下一封", esc(fmtTime(wx.next_fire_at))]
+    ]);
     document.getElementById("refreshed").textContent = "更新于 " + new Date().toLocaleTimeString();
   }
   function renderDeliveries(list) {
     var body = document.getElementById("deliveries-body");
     var rows = (list && list.deliveries) || [];
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="6" class="muted">暂无投递记录</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="muted">暂无投递记录</td></tr>';
       return;
     }
     body.innerHTML = rows.map(function (d) {
       var cls = d.status === "sent" ? "ok" : (d.status === "failed" ? "bad" : (d.status === "canceled" ? "" : "warn"));
+      var channel = d.channel === "wxpusher" ? "WxPusher" : "邮件";
       return "<tr>" +
         "<td>" + esc(fmtTime(d.fire_at)) + "</td>" +
+        "<td>" + esc(channel) + "</td>" +
         "<td>" + esc(d.recipient) + "</td>" +
         "<td>" + pill(d.status, cls) + "</td>" +
         "<td>" + esc(d.attempts) + "</td>" +

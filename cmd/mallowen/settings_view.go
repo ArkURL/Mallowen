@@ -56,6 +56,9 @@ func (u *uiApp) openSettings() {
 		u.emailLoaded = false
 		u.emailError = ""
 		u.emailNotice = ""
+		u.wxLoaded = false
+		u.wxError = ""
+		u.wxNotice = ""
 	})
 }
 
@@ -437,6 +440,7 @@ func (u *uiApp) settingsNotifications(c *ui.Context) {
 		})
 	})
 	u.emailSettings(c)
+	u.wxpusherSettings(c)
 }
 
 func (u *uiApp) settingsBehavior(c *ui.Context) {

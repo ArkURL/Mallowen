@@ -158,6 +158,18 @@ type uiApp struct {
 	emailSyncQueued     bool
 	emailPending        int
 	emailNext           int64
+	wxLoaded            bool
+	wxLoading           bool
+	wxSaving            bool
+	wxError             string
+	wxNotice            string
+	wxEnabled           bool
+	wxServerReady       bool
+	wxSPTConfigured     bool
+	wxSPTHint           string
+	wxSPT               string
+	wxContentMode       string
+	wxTesting           bool
 	settingsSection     string
 	navBack             []string
 	navForward          []string

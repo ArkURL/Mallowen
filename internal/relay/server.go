@@ -62,6 +62,7 @@ type Server struct {
 	// configured. emailMu serializes the worker's queue processing.
 	emailSender   EmailSender
 	emailFrom     string
+	wxSender      WxPusherSender
 	emailInterval time.Duration
 	emailMu       sync.Mutex
 	emailMinute   *rateLimiter
@@ -94,6 +95,8 @@ type serverMetrics struct {
 	blobsDownloaded atomic.Int64
 	emailsSent      atomic.Int64
 	emailsFailed    atomic.Int64
+	wxpusherSent    atomic.Int64
+	wxpusherFailed  atomic.Int64
 }
 
 // New builds a server over store, writing blobs under dir. A zero maxBlob
@@ -159,6 +162,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/key", s.workspaceKey)
 	mux.HandleFunc("/v1/email", s.email)
 	mux.HandleFunc("/v1/email/", s.email)
+	mux.HandleFunc("/v1/wxpusher", s.wxpusherAPI)
+	mux.HandleFunc("/v1/wxpusher/", s.wxpusherAPI)
 	mux.HandleFunc("/admin", s.admin)
 	mux.HandleFunc("/admin/", s.admin)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -194,6 +199,8 @@ func (s *Server) metricsHandler(w http.ResponseWriter, r *http.Request) {
 	writeMetric("mallowen_relay_blobs_downloaded_total", "Blob downloads served.", "counter", s.metrics.blobsDownloaded.Load())
 	writeMetric("mallowen_relay_email_sent_total", "Email reminders sent.", "counter", s.metrics.emailsSent.Load())
 	writeMetric("mallowen_relay_email_failed_total", "Email delivery attempts that failed.", "counter", s.metrics.emailsFailed.Load())
+	writeMetric("mallowen_relay_wxpusher_sent_total", "WxPusher reminders sent.", "counter", s.metrics.wxpusherSent.Load())
+	writeMetric("mallowen_relay_wxpusher_failed_total", "WxPusher delivery attempts that failed.", "counter", s.metrics.wxpusherFailed.Load())
 	writeMetric("mallowen_relay_up_seconds", "Seconds since the relay started.", "gauge", int64(time.Since(s.started).Seconds()))
 }
 

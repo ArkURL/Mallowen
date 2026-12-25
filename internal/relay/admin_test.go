@@ -156,6 +156,9 @@ func TestAdminAuthStatusDevicesBackupEmail(t *testing.T) {
 	if !overview.Email.ServerReady || overview.Email.Enabled {
 		t.Fatalf("email overview = %+v", overview.Email)
 	}
+	if overview.WxPusher.ServerReady || overview.WxPusher.Enabled || overview.WxPusher.SPTConfigured {
+		t.Fatalf("wxpusher overview = %+v", overview.WxPusher)
+	}
 
 	// Devices list and revoke.
 	ctx := context.Background()

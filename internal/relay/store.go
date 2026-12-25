@@ -87,6 +87,14 @@ var migrations = []migration{
 		"CREATE TABLE IF NOT EXISTS email_delivery (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, reminder_id TEXT NOT NULL, fire_at INTEGER NOT NULL, recipient TEXT NOT NULL, content_mode TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', due_at INTEGER NOT NULL DEFAULT 0, timezone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', next_attempt_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace_id, reminder_id, fire_at))",
 		"CREATE INDEX IF NOT EXISTS email_delivery_due ON email_delivery(workspace_id, status, next_attempt_at)",
 	}},
+	{version: 4, statements: []string{
+		"CREATE TABLE IF NOT EXISTS wxpusher_config (workspace_id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 0, spt TEXT NOT NULL DEFAULT '', content_mode TEXT NOT NULL DEFAULT 'generic', updated_at INTEGER NOT NULL DEFAULT 0)",
+		"CREATE TABLE email_delivery_v4 (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'email', reminder_id TEXT NOT NULL, fire_at INTEGER NOT NULL, recipient TEXT NOT NULL, content_mode TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', project TEXT NOT NULL DEFAULT '', due_at INTEGER NOT NULL DEFAULT 0, timezone TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT '', next_attempt_at INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, sent_at INTEGER NOT NULL DEFAULT 0, UNIQUE(workspace_id, reminder_id, fire_at, channel))",
+		"INSERT INTO email_delivery_v4(id, workspace_id, channel, reminder_id, fire_at, recipient, content_mode, title, body, project, due_at, timezone, status, attempts, last_error, next_attempt_at, created_at, sent_at) SELECT id, workspace_id, 'email', reminder_id, fire_at, recipient, content_mode, title, body, project, due_at, timezone, status, attempts, last_error, next_attempt_at, created_at, sent_at FROM email_delivery",
+		"DROP TABLE email_delivery",
+		"ALTER TABLE email_delivery_v4 RENAME TO email_delivery",
+		"CREATE INDEX IF NOT EXISTS email_delivery_due ON email_delivery(workspace_id, status, next_attempt_at)",
+	}},
 }
 
 func latestSchemaVersion() int {

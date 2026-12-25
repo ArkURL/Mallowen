@@ -23,6 +23,9 @@ services:
       MALLOWEN_EMAIL_FROM: ${MALLOWEN_EMAIL_FROM:-}
       MALLOWEN_RESEND_API_KEY: ${MALLOWEN_RESEND_API_KEY:-}
       MALLOWEN_EMAIL_RESEND_BASE_URL: ${MALLOWEN_EMAIL_RESEND_BASE_URL:-}
+      # Optional: WxPusher reminder channel (enabled by default).
+      MALLOWEN_WXPUSHER: ${MALLOWEN_WXPUSHER:-true}
+      MALLOWEN_WXPUSHER_BASE_URL: ${MALLOWEN_WXPUSHER_BASE_URL:-}
       # Optional: enable the lightweight /admin operations panel.
       MALLOWEN_ADMIN_TOKEN: ${MALLOWEN_ADMIN_TOKEN:-}
       TZ: ${TZ:-UTC}

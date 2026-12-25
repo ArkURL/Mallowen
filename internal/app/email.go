@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
@@ -87,17 +88,33 @@ func truncateRunes(s string, max int) string {
 	return string(r[:max])
 }
 
-// SyncEmailReminders updates the relay's email schedule from the current
-// local state. It is a no-op when email reminders are disabled or the
-// recipient is not verified. The caller should run a normal sync first so
-// the cursor and local rows are current.
+// SyncEmailReminders updates the relay's reminder schedule from the current
+// local state. It is a no-op when no channel is enabled or ready. The caller
+// should run a normal sync first so the cursor and local rows are current.
 func (a *App) SyncEmailReminders(ctx context.Context, client *syncer.Client) (protocol.EmailScheduleResult, error) {
-	cfg, err := client.EmailConfig(ctx)
+	emailCfg, err := client.EmailConfig(ctx)
 	if err != nil {
 		return protocol.EmailScheduleResult{}, err
 	}
-	if !cfg.Enabled || !cfg.Verified {
+	wxCfg, err := client.WxPusherConfig(ctx)
+	if err != nil {
+		// Older relays do not expose the WxPusher endpoints; keep email
+		// reminders working against them.
+		var api *syncer.APIError
+		if !errors.As(err, &api) || (api.StatusCode != 404 && api.StatusCode != 405) {
+			return protocol.EmailScheduleResult{}, err
+		}
+		wxCfg = protocol.WxPusherConfig{}
+	}
+	emailActive := emailCfg.Enabled && emailCfg.Verified
+	wxActive := wxCfg.Enabled && wxCfg.SPTConfigured && wxCfg.ServerReady
+	if !emailActive && !wxActive {
 		return protocol.EmailScheduleResult{}, nil
+	}
+	contentMode := protocol.EmailContentGeneric
+	if (emailActive && emailCfg.ContentMode == protocol.EmailContentFull) ||
+		(wxActive && wxCfg.ContentMode == protocol.EmailContentFull) {
+		contentMode = protocol.EmailContentFull
 	}
 	baseSeq, err := a.store.SyncCursor(ctx)
 	if err != nil {
@@ -105,6 +122,6 @@ func (a *App) SyncEmailReminders(ctx context.Context, client *syncer.Client) (pr
 	}
 	return client.PutEmailReminders(ctx, protocol.EmailScheduleRequest{
 		BaseSeq:   baseSeq,
-		Reminders: a.EmailReminderJobs(cfg.ContentMode),
+		Reminders: a.EmailReminderJobs(contentMode),
 	})
 }

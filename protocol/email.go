@@ -84,6 +84,7 @@ type EmailReminderList struct {
 // GET /v1/email/deliveries.
 type EmailDelivery struct {
 	ID         string `json:"id"`
+	Channel    string `json:"channel,omitempty"`
 	ReminderID string `json:"reminder_id"`
 	FireAt     int64  `json:"fire_at"`
 	Recipient  string `json:"recipient"`
