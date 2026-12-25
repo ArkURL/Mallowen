@@ -10,11 +10,14 @@ CLI 与 GUI 应用分开分发，不打包在 App bundle 内。
 go build -o ~/.local/bin/mallowen-cli ./cmd/mallowen-cli
 ```
 
-也可以直接使用 Mallowen 设置 → Agent 页面里的「安装命令行工具」按钮：正式版会从 GitHub Release 下载独立的 CLI 资源文件到 `~/.local/bin/mallowen-cli`，开发版会从当前仓库构建。发布 CLI 时把对应架构的二进制上传为 Release 资源：
+也可以直接使用 Mallowen 设置 → Agent 页面里的「安装命令行工具」按钮：正式版会从 GitHub Release 下载独立的 CLI 资源文件到 `~/.local/bin/mallowen-cli`，开发版会从当前仓库构建。
+
+发布时用脚本构建并上传对应架构的二进制（GitHub Release asset 名称：`mallowen-cli-darwin-arm64` / `mallowen-cli-darwin-amd64`）：
 
 ```sh
-go build -o dist/mallowen-cli-darwin-arm64 ./cmd/mallowen-cli
-# GitHub Release asset 名称：mallowen-cli-darwin-arm64 / mallowen-cli-darwin-amd64
+scripts/release-cli.sh                  # 构建到 dist/ 并生成 SHA256SUMS
+scripts/release-cli.sh --upload v0.4.0  # 构建并上传到指定 Release
+scripts/release-cli.sh --upload latest  # 上传到 latest Release
 ```
 
 设置 → Agent 页面还提供 Skill 安装命令、发送给 Agent 的安装提示词、MCP 配置命令与常用 CLI 命令，均可一键复制。

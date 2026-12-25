@@ -133,7 +133,9 @@ func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 				continue
 			}
 			subject, text := buildReminderEmail(row, cfg)
-			err = s.sendEmail(ctx, row.Recipient, subject, text)
+			err = s.sendEmail(ctx, EmailMessage{
+				To: row.Recipient, Subject: subject, Text: text, IdempotencyKey: row.ID,
+			})
 			now := time.Now().UnixMicro()
 			if err == nil {
 				s.metrics.emailsSent.Add(1)
@@ -147,7 +149,12 @@ func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 			errText := truncateEmailError(err.Error())
 			status := "failed"
 			nextAt := int64(0)
-			if attempts < maxEmailAttempts {
+			retryable := true
+			var sendErr *EmailSendError
+			if errors.As(err, &sendErr) {
+				retryable = sendErr.Retryable
+			}
+			if attempts < maxEmailAttempts && retryable {
 				status = "pending"
 				delay := emailRetryDelays[min(attempts-1, len(emailRetryDelays)-1)]
 				nextAt = now + delay.Microseconds()
@@ -163,16 +170,13 @@ func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 	}
 }
 
-func (s *Server) sendEmail(ctx context.Context, to, subject, text string) error {
+func (s *Server) sendEmail(ctx context.Context, msg EmailMessage) error {
 	if s.emailSender == nil {
 		return ErrEmailUnavailable
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, emailSendTimeout)
 	defer cancel()
-	if err := s.emailSender.Send(sendCtx, EmailMessage{To: to, Subject: subject, Text: text}); err != nil {
-		return err
-	}
-	return nil
+	return s.emailSender.Send(sendCtx, msg)
 }
 
 func buildReminderEmail(row EmailDeliveryRow, cfg EmailConfigRow) (subject, text string) {
@@ -361,7 +365,7 @@ func (s *Server) emailVerify(w http.ResponseWriter, r *http.Request) {
 	}
 	subject := "Mallowen verification code"
 	text := fmt.Sprintf("Your Mallowen verification code is %s.\n\nIt expires in 10 minutes.\n\n— Mallowen\n", code)
-	if err := s.sendEmail(r.Context(), cfg.Recipient, subject, text); err != nil {
+	if err := s.sendEmail(r.Context(), EmailMessage{To: cfg.Recipient, Subject: subject, Text: text}); err != nil {
 		_ = s.store.ClearEmailVerifyCode(r.Context())
 		s.logger.Error("email verification send failed", "error", truncateEmailError(err.Error()))
 		writeError(w, http.StatusServiceUnavailable, "email_unavailable", "could not send verification email")
@@ -542,7 +546,7 @@ func (s *Server) testEmail(ctx context.Context) error {
 	}
 	subject := "Mallowen test email"
 	text := "This is a test email from your Mallowen sync server.\n\nIf you received it, email reminders are configured correctly.\n\n— Mallowen\n"
-	if err := s.sendEmail(ctx, cfg.Recipient, subject, text); err != nil {
+	if err := s.sendEmail(ctx, EmailMessage{To: cfg.Recipient, Subject: subject, Text: text}); err != nil {
 		s.logger.Error("test email failed", "error", truncateEmailError(err.Error()))
 		return ErrEmailUnavailable
 	}

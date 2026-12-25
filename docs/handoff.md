@@ -1,6 +1,8 @@
 # 交接文档（给接手的 agent）
 
-> 更新于 2026-12-24。
+> 更新于 2026-12-25。
+>
+> 2026-12-25 服务端邮件发送器扩展：新增 `internal/relay/resend.go`（Resend HTTP API `POST /emails`，`EmailSendError` 区分可重试/永久错误，提醒投递用 delivery ID 作为 `Idempotency-Key`；永久错误在 `ProcessEmailQueue` 中立即失败不重试）；`cmd/mallowen-sync` 新增 `-email-provider`（`auto`/`smtp`/`resend`）、`-email-resend-key`（`MALLOWEN_RESEND_API_KEY`，回退 `RESEND_API_KEY`）、`-email-resend-base-url`；`auto` 在设置了 key 且 SMTP host 为空或为 `smtp.resend.com` 时选用 Resend。测试 `internal/relay/resend_test.go`、`cmd/mallowen-sync/main_test.go`；文档 `docs/sync-server.md`、`docs/email-reminders-v1.md`、`docker-compose.yml` 已更新。另新增 `scripts/release-cli.sh`（构建 `mallowen-cli-<os>-<arch>`、生成 `mallowen-cli-SHA256SUMS`、`--upload <tag|latest>` 上传到 GitHub Release）。
 >
 > 2026-12-24 新增轻量运维面板 `/admin`：`internal/relay/admin.go` + 内嵌 `internal/relay/admin.html`（无前端构建、无外部资源），通过 `-admin-token`/`MALLOWEN_ADMIN_TOKEN` 启用（空则 404 关闭）；POST `/admin/login` 换取 HttpOnly/SameSite=Strict 会话 cookie（内存 12h），登录按 IP 限流，所有写操作需 `X-Admin-CSRF`，严格 CSP；展示服务状态/指标、同步与存储统计、备份状态、邮件提醒状态、最近邮件投递记录、设备列表，支持立即备份、发送测试邮件、撤销设备。`Server.SetBackupConfig`/`RunBackupLoop`/`BackupNow`/`TriggerBackup`（`internal/relay/backup_server.go`）记录最近备份状态，`cmd/mallowen-sync` 改用服务端备份循环。不展示任务正文、附件内容、设备 token、SMTP 密码或管理员 token。测试 `internal/relay/admin_test.go`。
 >

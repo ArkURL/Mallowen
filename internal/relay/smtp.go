@@ -21,6 +21,9 @@ type EmailMessage struct {
 	To      string
 	Subject string
 	Text    string
+	// IdempotencyKey is passed to providers that support it (Resend) so a
+	// retried send does not deliver the same email twice. SMTP ignores it.
+	IdempotencyKey string
 }
 
 // EmailSender delivers an email message. Tests can substitute a fake.

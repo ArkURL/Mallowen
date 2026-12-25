@@ -40,12 +40,15 @@ func main() {
 	backupDir := flag.String("backup-dir", "", "write automatic backups here; empty disables them")
 	backupEvery := flag.Duration("backup-every", 24*time.Hour, "how often to write an automatic backup")
 	backupKeep := flag.Int("backup-keep", 7, "how many automatic backups to keep")
+	emailProvider := flag.String("email-provider", envDefault("MALLOWEN_EMAIL_PROVIDER", "auto"), "email sender: auto, smtp or resend")
 	emailSMTPHost := flag.String("email-smtp-host", os.Getenv("MALLOWEN_EMAIL_SMTP_HOST"), "SMTP host for email reminders; empty disables email")
 	emailSMTPPort := flag.Int("email-smtp-port", envInt("MALLOWEN_EMAIL_SMTP_PORT", 587), "SMTP port")
 	emailSMTPUser := flag.String("email-smtp-user", os.Getenv("MALLOWEN_EMAIL_SMTP_USER"), "SMTP username")
 	emailSMTPPass := flag.String("email-smtp-pass", os.Getenv("MALLOWEN_EMAIL_SMTP_PASSWORD"), "SMTP password (prefer MALLOWEN_EMAIL_SMTP_PASSWORD)")
 	emailFrom := flag.String("email-from", os.Getenv("MALLOWEN_EMAIL_FROM"), "From address, for example Mallowen <reminders@example.com>")
 	emailTLS := flag.String("email-smtp-tls", envDefault("MALLOWEN_EMAIL_SMTP_TLS", "starttls"), "SMTP TLS mode: starttls, tls or none")
+	emailResendKey := flag.String("email-resend-key", envDefault("MALLOWEN_RESEND_API_KEY", os.Getenv("RESEND_API_KEY")), "Resend API key (prefer MALLOWEN_RESEND_API_KEY)")
+	emailResendBaseURL := flag.String("email-resend-base-url", os.Getenv("MALLOWEN_EMAIL_RESEND_BASE_URL"), "Resend API base URL; empty uses https://api.resend.com")
 	adminToken := flag.String("admin-token", os.Getenv("MALLOWEN_ADMIN_TOKEN"), "token for the /admin operations panel; empty disables it")
 	flag.Parse()
 
@@ -128,14 +131,21 @@ func main() {
 	server.SetBlobQuota(*blobQuota)
 	server.SetAdminToken(*adminToken)
 	server.SetBackupConfig(*backupDir, *backupEvery, *backupKeep)
-	if host := strings.TrimSpace(*emailSMTPHost); host != "" {
-		sender, err := relay.NewSMTPSender(relay.SMTPConfig{
-			Host: host, Port: *emailSMTPPort, Username: *emailSMTPUser,
-			Password: *emailSMTPPass, From: *emailFrom, TLSMode: *emailTLS,
-		})
-		if err != nil {
-			log.Fatalf("configure email: %v", err)
-		}
+	sender, provider, err := newEmailSender(emailOptions{
+		Provider:      *emailProvider,
+		SMTPHost:      *emailSMTPHost,
+		SMTPPort:      *emailSMTPPort,
+		SMTPUser:      *emailSMTPUser,
+		SMTPPass:      *emailSMTPPass,
+		SMTPTLS:       *emailTLS,
+		From:          *emailFrom,
+		ResendKey:     *emailResendKey,
+		ResendBaseURL: *emailResendBaseURL,
+	})
+	if err != nil {
+		log.Fatalf("configure email: %v", err)
+	}
+	if sender != nil {
 		server.SetEmailSender(sender, *emailFrom)
 	}
 
@@ -144,8 +154,12 @@ func main() {
 	if *backupDir != "" {
 		fmt.Printf("  backups:   %s every %s, keeping %d\n", *backupDir, *backupEvery, *backupKeep)
 	}
-	if strings.TrimSpace(*emailSMTPHost) != "" {
-		fmt.Printf("  email:     %s:%d from %s\n", strings.TrimSpace(*emailSMTPHost), *emailSMTPPort, *emailFrom)
+	if sender != nil {
+		if provider == "resend" {
+			fmt.Printf("  email:     resend API from %s\n", strings.TrimSpace(*emailFrom))
+		} else {
+			fmt.Printf("  email:     smtp %s:%d from %s\n", strings.TrimSpace(*emailSMTPHost), *emailSMTPPort, strings.TrimSpace(*emailFrom))
+		}
 	}
 	if strings.TrimSpace(*adminToken) != "" {
 		fmt.Printf("  admin:     http://%s/admin\n", *addr)
@@ -186,6 +200,66 @@ func main() {
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
+}
+
+type emailOptions struct {
+	Provider      string
+	SMTPHost      string
+	SMTPPort      int
+	SMTPUser      string
+	SMTPPass      string
+	SMTPTLS       string
+	From          string
+	ResendKey     string
+	ResendBaseURL string
+}
+
+// newEmailSender selects the configured email provider. In auto mode Resend
+// is chosen when an API key is set and either no SMTP host is configured or
+// the SMTP host is smtp.resend.com; otherwise SMTP is used. A nil sender means
+// email reminders are disabled.
+func newEmailSender(opts emailOptions) (relay.EmailSender, string, error) {
+	provider := strings.ToLower(strings.TrimSpace(opts.Provider))
+	if provider == "" {
+		provider = "auto"
+	}
+	host := strings.ToLower(strings.TrimSpace(opts.SMTPHost))
+	key := strings.TrimSpace(opts.ResendKey)
+	switch provider {
+	case "auto":
+		switch {
+		case host == "" && key == "":
+			return nil, "", nil
+		case key != "" && (host == "" || host == "smtp.resend.com"):
+			provider = "resend"
+		default:
+			provider = "smtp"
+		}
+	case "resend":
+	case "smtp":
+		if host == "" {
+			return nil, "", errors.New("smtp email provider requires -email-smtp-host")
+		}
+	default:
+		return nil, "", fmt.Errorf("unknown email provider %q (use auto, smtp or resend)", provider)
+	}
+	if provider == "resend" {
+		sender, err := relay.NewResendSender(relay.ResendConfig{
+			APIKey: key, From: opts.From, BaseURL: opts.ResendBaseURL,
+		})
+		if err != nil {
+			return nil, "", err
+		}
+		return sender, "resend", nil
+	}
+	sender, err := relay.NewSMTPSender(relay.SMTPConfig{
+		Host: opts.SMTPHost, Port: opts.SMTPPort, Username: opts.SMTPUser,
+		Password: opts.SMTPPass, From: opts.From, TLSMode: opts.SMTPTLS,
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return sender, "smtp", nil
 }
 
 // dataPresent reports whether a database or attachment files already exist,

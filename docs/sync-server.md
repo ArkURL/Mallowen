@@ -51,12 +51,15 @@ This prints another token and exits without starting the server.
 | -backup-dir | empty | write automatic backups here; empty disables them |
 | -backup-every | 24h | interval between automatic backups |
 | -backup-keep | 7 | automatic backups to keep |
+| -email-provider | $MALLOWEN_EMAIL_PROVIDER | email sender: `auto` (default), `smtp` or `resend` |
 | -email-smtp-host | $MALLOWEN_EMAIL_SMTP_HOST | SMTP host for email reminders; empty disables email |
 | -email-smtp-port | 587 | SMTP port |
 | -email-smtp-user | $MALLOWEN_EMAIL_SMTP_USER | SMTP username |
 | -email-smtp-pass | $MALLOWEN_EMAIL_SMTP_PASSWORD | SMTP password (prefer the environment variable) |
 | -email-from | $MALLOWEN_EMAIL_FROM | From address, for example `Mallowen <reminders@example.com>` |
 | -email-smtp-tls | starttls | SMTP TLS mode: `starttls`, `tls` (port 465) or `none` |
+| -email-resend-key | $MALLOWEN_RESEND_API_KEY (fallback $RESEND_API_KEY) | Resend API key (prefer the environment variable) |
+| -email-resend-base-url | $MALLOWEN_EMAIL_RESEND_BASE_URL | Resend API base URL; empty uses `https://api.resend.com` |
 | -admin-token | $MALLOWEN_ADMIN_TOKEN | token for the optional `/admin` operations panel; empty disables it |
 
 ## Admin panel
@@ -84,25 +87,45 @@ Security:
 
 ## Email reminders
 
-Email reminders are optional. Without `-email-smtp-host` the relay reports
-`server_ready: false` and clients keep the email switch disabled. The full
-API is in `docs/email-reminders-v1.md`.
+Email reminders are optional. Without an email provider configured the relay
+reports `server_ready: false` and clients keep the email switch disabled. The
+full API is in `docs/email-reminders-v1.md`.
 
 The relay stores a workspace email config, verified recipient, future
 reminder schedule and delivery log in SQLite (schema version 3). A single
 background worker polls every 15 seconds, claims due deliveries atomically,
-sends via SMTP and retries failures with backoff (at most five attempts).
-Reminder times are computed by the client; the relay only sends at `fire_at`
-and deduplicates on `(workspace_id, reminder_id, fire_at)`.
+sends through the configured provider and retries transient failures with
+backoff (at most five attempts). Permanent provider errors (for example an
+invalid recipient) fail the delivery immediately. Reminder times are computed
+by the client; the relay only sends at `fire_at` and deduplicates on
+`(workspace_id, reminder_id, fire_at)`. Each reminder send carries the
+delivery ID as an idempotency key so provider retries do not duplicate mail.
 
 Two content modes exist: `generic` (default) sends no task content and the
 relay never stores titles or notes; `full` opts in to sending the title,
-note and project in plaintext for the email. SMTP credentials stay in the
+note and project in plaintext for the email. Email credentials stay in the
 server environment and are never exposed through the API.
 
-For Docker Compose set `MALLOWEN_EMAIL_SMTP_HOST`, `MALLOWEN_EMAIL_SMTP_PORT`,
-`MALLOWEN_EMAIL_SMTP_USER`, `MALLOWEN_EMAIL_SMTP_PASSWORD`,
-`MALLOWEN_EMAIL_SMTP_TLS` and `MALLOWEN_EMAIL_FROM` in the environment.
+### Providers
+
+`-email-provider` selects the sender. In `auto` mode (default) the relay
+chooses Resend when an API key is set and either no SMTP host is configured or
+the SMTP host is `smtp.resend.com`; otherwise it uses SMTP. Set `smtp` or
+`resend` explicitly to override.
+
+Resend uses the HTTP API (`POST /emails`) and needs no SMTP credentials:
+
+~~~sh
+MALLOWEN_RESEND_API_KEY=re_xxx \
+MALLOWEN_EMAIL_FROM='Mallowen <reminders@example.com>' \
+mallowen-sync -addr 127.0.0.1:8787
+~~~
+
+For Docker Compose set `MALLOWEN_EMAIL_PROVIDER`, `MALLOWEN_EMAIL_SMTP_HOST`,
+`MALLOWEN_EMAIL_SMTP_PORT`, `MALLOWEN_EMAIL_SMTP_USER`,
+`MALLOWEN_EMAIL_SMTP_PASSWORD`, `MALLOWEN_EMAIL_SMTP_TLS`,
+`MALLOWEN_EMAIL_FROM`, `MALLOWEN_RESEND_API_KEY` and optionally
+`MALLOWEN_EMAIL_RESEND_BASE_URL` in the environment.
 
 ## TLS
 
