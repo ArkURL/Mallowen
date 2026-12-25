@@ -297,6 +297,8 @@ func TestWxPusherUnavailableWithoutSender(t *testing.T) {
 func TestWxPusherOnlyScheduleDelivery(t *testing.T) {
 	ctx := context.Background()
 	srv, store, emailSender, wxSender, ts := newWxPusherTestRelay(t)
+	// A WxPusher-only deployment has no email sender configured.
+	srv.SetEmailSender(nil, "")
 	status, raw := emailDo(t, ts, http.MethodPut, "/v1/wxpusher/config", protocol.WxPusherConfigUpdate{
 		Enabled: true, SPT: "SPT_test_token", ContentMode: protocol.EmailContentGeneric,
 	})

@@ -4,7 +4,8 @@ A serverless implementation of the Mallowen v1 sync protocol on Cloudflare
 Workers + D1 + R2. The macOS app connects to it unchanged: point the sync
 server URL at your Worker and use the same manual token or device pairing
 flow. End-to-end encryption, snapshots, attachments, device pairing, key
-rotation and blob GC are supported.
+rotation, blob GC and reminder delivery (Resend email + WxPusher) are
+supported.
 
 Design decisions and protocol mapping are in
 [`docs/cloudflare-relay.md`](../docs/cloudflare-relay.md).
@@ -88,6 +89,47 @@ curl https://sync.example.com/healthz
 
 Then use "Sync now" in the app and confirm a second device pulls the data.
 
+## Reminder channels
+
+Email reminders (via the Resend HTTP API) and WxPusher pushes are available
+through the same `/v1/email/*` and `/v1/wxpusher/*` endpoints the desktop app
+uses against the Go relay. Configure them in the app under Settings →
+Notifications; the relay stores the workspace config and schedules deliveries.
+
+Email requires a Resend API key and a verified sender address. Workers cannot
+open raw SMTP connections, so SMTP is not supported here:
+
+```sh
+npx wrangler secret put RESEND_API_KEY
+```
+
+Then set the sender in `wrangler.toml` (or as a secret):
+
+```toml
+[vars]
+EMAIL_PROVIDER = "resend" # "auto" also picks Resend when the key is set
+EMAIL_FROM = "Mallowen <reminders@example.com>"
+WXPUSHER = "true"         # default true; set "false" to disable WxPusher
+```
+
+Optional overrides: `RESEND_BASE_URL` (default `https://api.resend.com`) and
+`WXPUSHER_BASE_URL` (default `https://wxpusher.zjiecode.com`). The
+`MALLOWEN_*` aliases (`MALLOWEN_RESEND_API_KEY`, `MALLOWEN_EMAIL_FROM`, etc.)
+are accepted too.
+
+Delivery notes:
+
+- `wrangler.toml` runs two cron triggers: `* * * * *` processes due reminder
+  deliveries (up to 10 per tick to stay inside Workers subrequest limits) and
+  `17 * * * *` performs maintenance, backup export and another delivery pass.
+- Transient errors (network, 408/425/429/5xx) retry up to five attempts with
+  backoff (1m, 5m, 15m, 1h); permanent provider errors fail immediately.
+- Email sends pass the delivery ID as `Idempotency-Key`. WxPusher responses
+  only expose `spt_configured` and a short hint; the SPT token is never
+  returned by the API.
+- `WXPUSHER=false` disables the channel (`server_ready: false`); leaving
+  `RESEND_API_KEY` unset disables email (`server_ready: false`).
+
 ## Backups
 
 D1 and R2 are managed by Cloudflare, but you should still keep your own
@@ -98,10 +140,12 @@ export job if you need point-in-time recovery. See §9 of
 
 ## Differences from the Go relay
 
-- No local filesystem, Docker image, SMTP/Resend email sender, WxPusher
-  channel or `/admin` panel. Reminder channels are currently Go-relay only.
+- Email reminders use Resend only (no SMTP transport in Workers).
+- There is no `/admin` operations panel; reminder status can be checked with
+  `GET /v1/email/deliveries` and `/metrics`.
 - Rate limits and backup runs use D1 tables and Cron Triggers instead of
   in-memory state.
-- Attachments and snapshots live in R2; D1 stores metadata, ops and keys.
+- Attachments and snapshots live in R2; D1 stores metadata, ops, reminder
+  schedules/deliveries and keys.
 - Deploying a new Worker version replaces the code atomically; schema changes
   go through `migrations/` and `wrangler d1 migrations apply`.

@@ -1,16 +1,19 @@
 import { requestDeviceID } from "./auth";
 import { handleBlob } from "./blobs";
 import { handleDevices } from "./devices";
+import { handleEmail } from "./email";
 import { RelayError, errorResponse, methodNotAllowed } from "./errors";
 import { handleKey } from "./key";
 import { metrics, metricsText } from "./metrics";
 import { handleOps } from "./ops";
 import { handlePairings } from "./pairings";
 import { ServerVersionHeader } from "./protocol";
+import { processReminderQueue } from "./reminder_worker";
 import { runScheduled } from "./scheduled";
 import { handleSnapshot } from "./snapshot";
 import type { Env } from "./types";
 import { cleanRequestID, newRequestID, redactLogPath } from "./util";
+import { handleWxPusher } from "./wxpusher";
 
 function stripBasePath(pathname: string, basePath: string | undefined): string | null {
   const base = (basePath ?? "").trim().replace(/\/+$/, "");
@@ -66,6 +69,14 @@ async function dispatch(request: Request, env: Env, path: string): Promise<Respo
   if (path === "/v1/key") {
     return handleKey(request, env);
   }
+  if (path === "/v1/email" || path.startsWith("/v1/email/")) {
+    const rest = path === "/v1/email" ? "" : path.slice("/v1/email".length);
+    return handleEmail(request, env, rest);
+  }
+  if (path === "/v1/wxpusher" || path.startsWith("/v1/wxpusher/")) {
+    const rest = path === "/v1/wxpusher" ? "" : path.slice("/v1/wxpusher".length);
+    return handleWxPusher(request, env, rest);
+  }
   throw new RelayError(404, "not_found", "unknown endpoint");
 }
 
@@ -87,7 +98,7 @@ export async function handleFetch(request: Request, env: Env): Promise<Response>
     }
   } catch (err) {
     if (err instanceof RelayError) {
-      response = errorResponse(err.status, err.code, err.message, err.headers);
+      response = errorResponse(err.status, err.code, err.message, err.headers, err.details);
     } else {
       console.error(
         JSON.stringify({
@@ -135,7 +146,16 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     return handleFetch(request, env);
   },
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runScheduled(env));
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (controller.cron === "* * * * *") {
+      ctx.waitUntil(processReminderQueue(env));
+      return;
+    }
+    ctx.waitUntil(
+      (async () => {
+        await runScheduled(env);
+        await processReminderQueue(env);
+      })(),
+    );
   },
 };

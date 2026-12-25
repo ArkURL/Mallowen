@@ -1,6 +1,6 @@
 # Cloudflare Relay 设计文档
 
-状态：实现完成（2026-12-16；6 个决策点已确认，`cloudflare-relay/` 代码已完成，`npm run typecheck` 与 `npm test` 全绿，本地 `wrangler dev` + Go 客户端联调通过（`scripts/local-integration.sh`）；部署步骤见 [`cloudflare-relay/README.md`](../cloudflare-relay/README.md)）
+状态：实现完成（2026-12-16；6 个决策点已确认，`cloudflare-relay/` 代码已完成，`npm run typecheck` 与 `npm test` 全绿，本地 `wrangler dev` + Go 客户端联调通过（`scripts/local-integration.sh`）；2026-12-25 移植邮件与 WxPusher 提醒渠道；部署步骤见 [`cloudflare-relay/README.md`](../cloudflare-relay/README.md)）
 
 目标：在 Cloudflare 上实现一个与现有 Go relay 兼容的同步服务端，使用 Workers + D1 + R2，让个人用户可以零服务器运维地使用 Mallowen 云同步。客户端协议保持 `docs/sync-server-v1.md` 不变。
 
@@ -559,6 +559,19 @@ wrangler deploy
 - **备份责任**：Cloudflare 版本没有本地 zip 文件；上线前必须配置 §9 的 D1/R2 备份方案，并在恢复演练中验证。
 - **额度监控**：关注 Workers 请求数、D1 读写行数、R2 存储/操作数；在 Cloudflare Dashboard 设置预算/告警。具体免费额度以 Cloudflare 当前官方定价为准。
 - **单实例假设**：D1 本身支持并发，但配对/快照逻辑依赖条件更新；不要在 Worker 之外再启动第二个写入同一 workspace 的服务端。
+
+---
+
+## 13. 提醒渠道（邮件 / WxPusher）
+
+已实现与 Go relay 一致的提醒接口（`docs/email-reminders-v1.md`），客户端无需改动：
+
+- 路由：`/v1/email/config`、`/v1/email/verify`、`/v1/email/verify/confirm`、`/v1/email/reminders`、`/v1/email/deliveries`、`/v1/email/test`；`/v1/wxpusher/config`、`/v1/wxpusher/test`。
+- 迁移 `migrations/0002_reminders.sql`：`email_config`、`wxpusher_config`、`email_reminder`、`email_delivery`（含 `channel`，唯一键 `(workspace_id, reminder_id, fire_at, channel)`）。
+- 发送：邮件仅支持 Resend HTTP API（Workers 不支持 SMTP）；WxPusher 使用 SPT simple-push，SPT 只写不回显。支持 `generic` / `full` 内容模式，每个渠道独立存储/发送。
+- 定时：`wrangler.toml` 配置 `* * * * *`（每分钟处理到期投递，每次最多 10 条）和 `17 * * * *`（维护/备份 + 投递）；失败按 1m/5m/15m/1h 退避最多 5 次，永久错误立即失败；邮件带 `Idempotency-Key`。
+- 存储/配置：`EMAIL_PROVIDER=resend|auto`、`RESEND_API_KEY`、`EMAIL_FROM`、可选 `RESEND_BASE_URL`；`WXPUSHER`（默认 true）、可选 `WXPUSHER_BASE_URL`；同时接受 `MALLOWEN_*` 别名。
+- 测试：`tests/reminders.test.ts` 覆盖配置、验证码、测试发送、计划/取消、双渠道投递、重试/永久失败、SPT 不回显、stale_schedule 与限流。`/admin` 面板仍未移植。
 
 ---
 

@@ -11,7 +11,7 @@ Mallowen is a local-first macOS Todo app written in Go. The UI is drawn natively
 - Shared wire protocol module: `protocol/` (`github.com/arkurl/mallowen-protocol`, local `replace` from root `go.mod`)
 - Wire contract: `docs/sync-server-v1.md` (update it when changing the protocol)
 - Relay operations: `docs/sync-server.md`
-- Cloudflare relay (Workers + D1 + R2, TypeScript, implemented; deployment README pending): `cloudflare-relay/`, design in `docs/cloudflare-relay.md`
+- Cloudflare relay (Workers + D1 + R2, TypeScript, implemented; deployment guide in `cloudflare-relay/README.md`, reminder channels included; `/admin` panel not ported): `cloudflare-relay/`, design in `docs/cloudflare-relay.md`
 - Architecture decisions: `docs/adr/` (0001 native UI, 0002 local-first op-log sync, 0003 rich-text comments, 0004 device pairing)
 - `docs/handoff.md` has a detailed code map, sync internals, and test helpers.
 

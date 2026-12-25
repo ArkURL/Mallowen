@@ -333,3 +333,4 @@ WxPusher 与邮件共用同一份提醒计划（`PUT /v1/email/reminders`）：�
 - 错误码：`wxpusher_not_configured`（400）、`wxpusher_disabled`（409）、`wxpusher_unavailable`（503）；测试推送与邮件共用每分钟 1 次限流。
 - 迁移版本 4：新增 `wxpusher_config` 表；`email_delivery` 增加 `channel` 列并把唯一键改为 `(workspace_id, reminder_id, fire_at, channel)`。
 - 运维面板 `/admin` 展示 WxPusher 状态卡片，投递记录带渠道列；指标新增 `mallowen_relay_wxpusher_sent_total` / `mallowen_relay_wxpusher_failed_total`。
+- Cloudflare relay 也已实现同一套 `/v1/email/*` 与 `/v1/wxpusher/*` 接口：邮件仅支持 Resend HTTP API（Workers 无 SMTP），由 `* * * * *` cron 每分钟处理到期投递（每次最多 10 条），其余语义与 Go relay 一致；详见 `docs/cloudflare-relay.md` 第 13 节。

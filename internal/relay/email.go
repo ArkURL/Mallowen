@@ -63,7 +63,7 @@ func (s *Server) SetEmailInterval(d time.Duration) {
 // RunEmailWorker polls for due reminders until ctx is canceled. It does
 // nothing when no email sender is configured.
 func (s *Server) RunEmailWorker(ctx context.Context) {
-	if s.emailSender == nil {
+	if s.emailSender == nil && s.wxSender == nil {
 		return
 	}
 	interval := s.emailInterval
@@ -95,7 +95,7 @@ func (s *Server) RunEmailWorker(ctx context.Context) {
 func (s *Server) ProcessEmailQueue(ctx context.Context) (int, error) {
 	s.emailMu.Lock()
 	defer s.emailMu.Unlock()
-	if s.emailSender == nil {
+	if s.emailSender == nil && s.wxSender == nil {
 		return 0, nil
 	}
 	const batch = 50
@@ -510,7 +510,7 @@ func (s *Server) emailReminders(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "too_many_reminders", "at most 500 reminders per request")
 			return
 		}
-		if s.emailSender == nil && len(req.Reminders) > 0 {
+		if s.emailSender == nil && s.wxSender == nil && len(req.Reminders) > 0 {
 			writeError(w, http.StatusServiceUnavailable, "email_unavailable", "email service is not configured")
 			return
 		}

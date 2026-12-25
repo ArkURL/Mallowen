@@ -121,3 +121,110 @@ export interface WorkspaceKeyUpdate {
   version?: number;
   envelopes?: DeviceEnvelope[];
 }
+
+// Reminder channel wire types shared with protocol/email.go and
+// protocol/wxpusher.go.
+
+export type EmailContentMode = "generic" | "full";
+
+export interface EmailConfig {
+  enabled: boolean;
+  recipient: string;
+  content_mode: string;
+  verified: boolean;
+  server_ready: boolean;
+  from?: string;
+  updated_at: number;
+}
+
+export interface EmailConfigUpdate {
+  enabled?: boolean;
+  recipient?: string;
+  content_mode?: string;
+}
+
+export interface EmailVerifyResult {
+  sent: boolean;
+  expires_at?: number;
+}
+
+export interface EmailVerifyConfirm {
+  code?: string;
+}
+
+export interface EmailReminder {
+  reminder_id?: string;
+  todo_id?: string;
+  fire_at?: number;
+  due_at?: number;
+  timezone?: string;
+  title?: string;
+  body?: string;
+  project?: string;
+}
+
+export interface EmailScheduleRequest {
+  base_seq?: number;
+  reminders?: EmailReminder[];
+}
+
+export interface EmailScheduleResult {
+  scheduled: number;
+  skipped_past: number;
+  cancelled: number;
+  next_fire_at?: number;
+  server_time: number;
+}
+
+export interface EmailReminderInfo {
+  reminder_id: string;
+  todo_id: string;
+  fire_at: number;
+  title: string;
+  status: string;
+}
+
+export interface EmailReminderList {
+  reminders: EmailReminderInfo[];
+  next_fire_at?: number;
+  updated_at: number;
+}
+
+export interface EmailDelivery {
+  id: string;
+  channel?: string;
+  reminder_id: string;
+  fire_at: number;
+  recipient: string;
+  status: string;
+  attempts: number;
+  last_error?: string;
+  sent_at?: number;
+}
+
+export interface EmailDeliveryList {
+  deliveries: EmailDelivery[];
+}
+
+export interface EmailTestResult {
+  sent: boolean;
+}
+
+export interface WxPusherConfig {
+  enabled: boolean;
+  spt_configured: boolean;
+  spt_hint?: string;
+  content_mode: string;
+  server_ready: boolean;
+  updated_at?: number;
+}
+
+export interface WxPusherConfigUpdate {
+  enabled?: boolean;
+  spt?: string;
+  content_mode?: string;
+}
+
+export interface WxPusherTestResult {
+  sent: boolean;
+}

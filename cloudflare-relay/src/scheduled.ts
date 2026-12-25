@@ -14,7 +14,13 @@ const BACKUP_TABLES = [
   "blob_ref",
   "snapshot",
   "pairing",
+  "email_config",
+  "wxpusher_config",
+  "email_reminder",
+  "email_delivery",
 ] as const;
+
+const DELIVERY_RETENTION_MICROS = 90 * 24 * 60 * 60 * 1_000_000;
 
 async function prunePairings(env: Env): Promise<void> {
   await env.DB.prepare("DELETE FROM pairing WHERE expires_at < ?")
@@ -65,9 +71,18 @@ async function exportBackup(env: Env): Promise<void> {
   }
 }
 
+async function pruneReminderDeliveries(env: Env): Promise<void> {
+  await env.DB.prepare(
+    "DELETE FROM email_delivery WHERE status IN ('sent', 'failed', 'canceled') AND fire_at < ?",
+  )
+    .bind(nowMicros() - DELIVERY_RETENTION_MICROS)
+    .run();
+}
+
 export async function runScheduled(env: Env): Promise<void> {
   await prunePairings(env);
   await pruneRateLimits(env);
   await pruneBlobs(env);
+  await pruneReminderDeliveries(env);
   await exportBackup(env);
 }

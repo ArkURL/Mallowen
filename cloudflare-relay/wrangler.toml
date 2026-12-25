@@ -18,6 +18,11 @@ BLOB_QUOTA = "5368709120"
 MAX_SNAPSHOT = "67108864"
 # Optional: set to enable scheduled D1 NDJSON exports under this R2 prefix.
 BACKUP_PREFIX = ""
+# Optional reminder channels: put RESEND_API_KEY in `wrangler secret put`.
+# EMAIL_PROVIDER = "resend"
+# EMAIL_FROM = "Mallowen <reminders@example.com>"
+# WXPUSHER = "true"
 
 [triggers]
-crons = ["17 * * * *"]
+# Hourly maintenance/backup plus a per-minute reminder delivery tick.
+crons = ["17 * * * *", "* * * * *"]

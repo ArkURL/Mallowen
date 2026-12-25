@@ -2,13 +2,21 @@ export class RelayError extends Error {
   status: number;
   code: string;
   headers?: Record<string, string>;
+  details?: Record<string, unknown>;
 
-  constructor(status: number, code: string, message: string, headers?: Record<string, string>) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    headers?: Record<string, string>,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "RelayError";
     this.status = status;
     this.code = code;
     this.headers = headers;
+    this.details = details;
   }
 }
 
@@ -23,8 +31,13 @@ export function errorResponse(
   code: string,
   message: string,
   headers?: Record<string, string>,
+  details?: Record<string, unknown>,
 ): Response {
-  return jsonResponse({ error: code, message }, status, headers);
+  const body: Record<string, unknown> = { error: code, message };
+  if (details !== undefined) {
+    body.details = details;
+  }
+  return jsonResponse(body, status, headers);
 }
 
 export function methodNotAllowed(allow: string): never {

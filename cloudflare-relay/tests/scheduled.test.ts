@@ -86,4 +86,26 @@ describe("scheduled", () => {
     const row = await env.DB.prepare("SELECT bucket FROM rate_limit WHERE bucket = ?").bind("old-bucket").first();
     expect(row).toBeNull();
   });
+
+  it("prunes old terminal reminder deliveries", async () => {
+    const env = getEnv();
+    await seedDevice();
+    const now = Date.now() * 1000;
+    const insert = (id: string, fireAt: number, status: string) =>
+      env.DB.prepare(
+        `INSERT INTO email_delivery(id, workspace_id, channel, reminder_id, fire_at, recipient, content_mode, status, created_at)
+         VALUES(?, 'ws-test-1', 'email', ?, ?, 'me@example.com', 'generic', ?, ?)`,
+      )
+        .bind(id, id, fireAt, status, now)
+        .run();
+    await insert("old-sent", now - 100 * 24 * 60 * 60 * 1_000_000, "sent");
+    await insert("old-failed", now - 100 * 24 * 60 * 60 * 1_000_000, "failed");
+    await insert("old-pending", now - 100 * 24 * 60 * 60 * 1_000_000, "pending");
+    await insert("recent-sent", now - 24 * 60 * 60 * 1_000_000, "sent");
+
+    await runScheduled(env);
+
+    const rows = await env.DB.prepare("SELECT id FROM email_delivery ORDER BY id").all<{ id: string }>();
+    expect(rows.results.map((r) => r.id)).toEqual(["old-pending", "recent-sent"]);
+  });
 });
