@@ -7,6 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/egoist/mygo/ui"
 )
 
 var (
@@ -57,136 +61,193 @@ func parseTitleDue(title string, now time.Time) (time.Time, bool) {
 
 // titleDate finds the date a title names, at local midnight.
 func titleDate(text string, now time.Time) (time.Time, bool) {
+	t, _, _, ok := titleDateMatch(text, now)
+	return t, ok
+}
+
+// titleDateMatch finds the date a title names and the byte span of the
+// matched text.
+func titleDateMatch(text string, now time.Time) (time.Time, int, int, bool) {
 	loc := now.Location()
-	if m := reCNFullDate.FindStringSubmatch(text); m != nil {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
+	if m := reCNFullDate.FindStringSubmatchIndex(text); m != nil {
+		y, _ := strconv.Atoi(submatch(text, m, 1))
+		mo, _ := strconv.Atoi(submatch(text, m, 2))
+		d, _ := strconv.Atoi(submatch(text, m, 3))
 		if t, ok := makeDate(y, mo, d, loc); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reISODate.FindStringSubmatch(text); m != nil {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
+	if m := reISODate.FindStringSubmatchIndex(text); m != nil {
+		y, _ := strconv.Atoi(submatch(text, m, 1))
+		mo, _ := strconv.Atoi(submatch(text, m, 2))
+		d, _ := strconv.Atoi(submatch(text, m, 3))
 		if t, ok := makeDate(y, mo, d, loc); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reSlashDate.FindStringSubmatch(text); m != nil {
-		mo, _ := strconv.Atoi(m[1])
-		d, _ := strconv.Atoi(m[2])
-		if m[3] != "" {
-			y, _ := strconv.Atoi(m[3])
+	if m := reSlashDate.FindStringSubmatchIndex(text); m != nil {
+		mo, _ := strconv.Atoi(submatch(text, m, 1))
+		d, _ := strconv.Atoi(submatch(text, m, 2))
+		if ys := submatch(text, m, 3); ys != "" {
+			y, _ := strconv.Atoi(ys)
 			if y < 100 {
 				y += 2000
 			}
 			if t, ok := makeDate(y, mo, d, loc); ok {
-				return t, true
+				return t, m[0], m[1], true
 			}
 		} else if t, ok := resolveMonthDay(mo, d, now); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reCNMonthDay.FindStringSubmatch(text); m != nil {
-		mo, _ := strconv.Atoi(m[1])
-		d, _ := strconv.Atoi(m[2])
+	if m := reCNMonthDay.FindStringSubmatchIndex(text); m != nil {
+		mo, _ := strconv.Atoi(submatch(text, m, 1))
+		d, _ := strconv.Atoi(submatch(text, m, 2))
 		if t, ok := resolveMonthDay(mo, d, now); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reEnglishMD.FindStringSubmatch(text); m != nil {
-		mo := monthNumber(m[1])
-		d, _ := strconv.Atoi(m[2])
-		if m[3] != "" {
-			y, _ := strconv.Atoi(m[3])
+	if m := reEnglishMD.FindStringSubmatchIndex(text); m != nil {
+		mo := monthNumber(submatch(text, m, 1))
+		d, _ := strconv.Atoi(submatch(text, m, 2))
+		if ys := submatch(text, m, 3); ys != "" {
+			y, _ := strconv.Atoi(ys)
 			if t, ok := makeDate(y, mo, d, loc); ok {
-				return t, true
+				return t, m[0], m[1], true
 			}
 		} else if t, ok := resolveMonthDay(mo, d, now); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reEnglishDM.FindStringSubmatch(text); m != nil {
-		d, _ := strconv.Atoi(m[1])
-		mo := monthNumber(m[2])
-		if m[3] != "" {
-			y, _ := strconv.Atoi(m[3])
+	if m := reEnglishDM.FindStringSubmatchIndex(text); m != nil {
+		d, _ := strconv.Atoi(submatch(text, m, 1))
+		mo := monthNumber(submatch(text, m, 2))
+		if ys := submatch(text, m, 3); ys != "" {
+			y, _ := strconv.Atoi(ys)
 			if t, ok := makeDate(y, mo, d, loc); ok {
-				return t, true
+				return t, m[0], m[1], true
 			}
 		} else if t, ok := resolveMonthDay(mo, d, now); ok {
-			return t, true
+			return t, m[0], m[1], true
 		}
 	}
-	if m := reCNRelative.FindStringSubmatch(text); m != nil {
-		offset := map[string]int{"今天": 0, "今日": 0, "明天": 1, "明日": 1, "后天": 2, "大后天": 3, "昨天": -1, "昨日": -1}[m[1]]
-		return dayOnly(now.AddDate(0, 0, offset), loc), true
+	if m := reCNRelative.FindStringSubmatchIndex(text); m != nil {
+		offset := map[string]int{"今天": 0, "今日": 0, "明天": 1, "明日": 1, "后天": 2, "大后天": 3, "昨天": -1, "昨日": -1}[submatch(text, m, 1)]
+		return dayOnly(now.AddDate(0, 0, offset), loc), m[0], m[1], true
 	}
-	if m := reENRelative.FindStringSubmatch(text); m != nil {
-		offset := map[string]int{"today": 0, "tomorrow": 1, "day after tomorrow": 2, "yesterday": -1}[m[1]]
-		return dayOnly(now.AddDate(0, 0, offset), loc), true
+	if m := reENRelative.FindStringSubmatchIndex(text); m != nil {
+		offset := map[string]int{"today": 0, "tomorrow": 1, "day after tomorrow": 2, "yesterday": -1}[strings.ToLower(submatch(text, m, 1))]
+		return dayOnly(now.AddDate(0, 0, offset), loc), m[0], m[1], true
 	}
-	if m := reCNWeekday.FindStringSubmatch(text); m != nil {
-		return weekdayDate(now, cnWeekday(m[2]), m[1])
+	if m := reCNWeekday.FindStringSubmatchIndex(text); m != nil {
+		t, ok := weekdayDate(now, cnWeekday(submatch(text, m, 2)), submatch(text, m, 1))
+		return t, m[0], m[1], ok
 	}
-	if m := reENWeekday.FindStringSubmatch(text); m != nil {
-		return weekdayDate(now, enWeekday(m[2]), m[1])
+	if m := reENWeekday.FindStringSubmatchIndex(text); m != nil {
+		t, ok := weekdayDate(now, enWeekday(submatch(text, m, 2)), strings.ToLower(submatch(text, m, 1)))
+		return t, m[0], m[1], ok
 	}
-	return time.Time{}, false
+	return time.Time{}, 0, 0, false
+}
+
+func submatch(text string, idx []int, group int) string {
+	if 2*group+1 >= len(idx) || idx[2*group] < 0 {
+		return ""
+	}
+	return text[idx[2*group]:idx[2*group+1]]
 }
 
 // titleTime finds the time of day a title names.
 func titleTime(text string, hasDate bool) (int, int, bool) {
-	if m := reCNClock.FindStringSubmatch(text); m != nil {
-		hour, okH := parseClockNumber(m[2])
+	h, m, _, _, ok := titleTimeMatch(text, hasDate)
+	return h, m, ok
+}
+
+// titleTimeMatch finds the time of day a title names and the byte span of
+// the matched text.
+func titleTimeMatch(text string, hasDate bool) (int, int, int, int, bool) {
+	if m := reCNClock.FindStringSubmatchIndex(text); m != nil {
+		hour, okH := parseClockNumber(submatch(text, m, 2))
 		if okH {
 			minute, okM := 0, true
 			switch {
-			case m[3] != "":
+			case submatch(text, m, 3) != "":
 				minute = 30
-			case m[4] != "":
+			case submatch(text, m, 4) != "":
 				minute = 15
-			case m[5] != "":
+			case submatch(text, m, 5) != "":
 				minute = 45
-			case m[6] != "":
-				minute, okM = parseClockNumber(m[6])
+			case submatch(text, m, 6) != "":
+				minute, okM = parseClockNumber(submatch(text, m, 6))
 			}
 			if okM && minute >= 0 && minute <= 59 {
 				// "一点建议" is not 1 o'clock; a Chinese numeral hour
 				// needs a period, a minute or a date around it.
-				digits := isDigits(m[2])
-				if digits || m[1] != "" || m[3] != "" || m[4] != "" || m[5] != "" || m[6] != "" || hasDate {
-					hour = applyPeriod(hour, m[1])
+				digits := isDigits(submatch(text, m, 2))
+				if digits || submatch(text, m, 1) != "" || submatch(text, m, 3) != "" || submatch(text, m, 4) != "" || submatch(text, m, 5) != "" || submatch(text, m, 6) != "" || hasDate {
+					hour = applyPeriod(hour, submatch(text, m, 1))
 					if hour >= 0 && hour <= 23 {
-						return hour, minute, true
+						return hour, minute, m[0], m[1], true
 					}
 				}
 			}
 		}
 	}
-	if m := reColonTime.FindStringSubmatch(text); m != nil {
-		hour, _ := strconv.Atoi(m[2])
-		minute, _ := strconv.Atoi(m[3])
-		hour = applyPeriod(hour, m[1])
-		hour = applyPeriod(hour, strings.ToLower(m[4]))
+	if m := reColonTime.FindStringSubmatchIndex(text); m != nil {
+		hour, _ := strconv.Atoi(submatch(text, m, 2))
+		minute, _ := strconv.Atoi(submatch(text, m, 3))
+		hour = applyPeriod(hour, submatch(text, m, 1))
+		hour = applyPeriod(hour, strings.ToLower(submatch(text, m, 4)))
 		if hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 {
-			return hour, minute, true
+			return hour, minute, m[0], m[1], true
 		}
 	}
-	if m := reAMPM.FindStringSubmatch(text); m != nil {
-		hour, _ := strconv.Atoi(m[1])
+	if m := reAMPM.FindStringSubmatchIndex(text); m != nil {
+		hour, _ := strconv.Atoi(submatch(text, m, 1))
 		minute := 0
-		if m[2] != "" {
-			minute, _ = strconv.Atoi(m[2])
+		if submatch(text, m, 2) != "" {
+			minute, _ = strconv.Atoi(submatch(text, m, 2))
 		}
-		hour = applyPeriod(hour, strings.ToLower(m[3]))
+		hour = applyPeriod(hour, strings.ToLower(submatch(text, m, 3)))
 		if hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 {
-			return hour, minute, true
+			return hour, minute, m[0], m[1], true
 		}
 	}
-	return 0, 0, false
+	return 0, 0, 0, 0, false
+}
+
+// titleDueSpan finds the date or time expression in a title and returns its
+// rune span, along with the due time it resolves to.
+func titleDueSpan(title string, now time.Time) (start, end int, due time.Time, ok bool) {
+	due, ok = parseTitleDue(title, now)
+	if !ok {
+		return 0, 0, time.Time{}, false
+	}
+	trimmed := strings.TrimSpace(title)
+	leading := strings.Index(title, trimmed)
+	if leading < 0 {
+		leading = 0
+	}
+	base := utf8.RuneCountInString(title[:leading])
+	_, ds, de, dateOK := titleDateMatch(trimmed, now)
+	_, _, ts, te, timeOK := titleTimeMatch(trimmed, dateOK)
+	if !dateOK && !timeOK {
+		return 0, 0, time.Time{}, false
+	}
+	startByte, endByte := ds, de
+	if !dateOK {
+		startByte, endByte = ts, te
+	} else if timeOK {
+		if ts < startByte {
+			startByte = ts
+		}
+		if te > endByte {
+			endByte = te
+		}
+	}
+	start = base + utf8.RuneCountInString(trimmed[:startByte])
+	end = base + utf8.RuneCountInString(trimmed[:endByte])
+	return start, end, due, true
 }
 
 func dayOnly(t time.Time, loc *time.Location) time.Time {
@@ -359,4 +420,114 @@ func (u *uiApp) parseTitleDueFor(title string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	return parseTitleDue(title, time.Now())
+}
+
+// titleDateSpan returns the rune span of the date or time recognized in
+// text, unless parsing is off or the user cancelled recognition of the date
+// expression offText. The cancellation holds while that expression stays in
+// the text; once it is deleted, a new date can be recognized again.
+func (u *uiApp) titleDateSpan(text, offText string) (int, int, bool) {
+	if !u.app.Settings.ParseTitleDates || strings.TrimSpace(text) == "" || (offText != "" && strings.Contains(text, offText)) {
+		return 0, 0, false
+	}
+	start, end, _, ok := titleDueSpan(text, time.Now())
+	return start, end, ok
+}
+
+// clearTitleDateOff drops a cancellation once the cancelled date expression
+// is no longer in the text, so typing a new date recognizes it again.
+func (u *uiApp) clearTitleDateOff(offText *string, text string) {
+	if *offText != "" && !strings.Contains(text, *offText) {
+		*offText = ""
+	}
+}
+
+// titleDateHighlight paints a background highlight behind the recognized
+// date span of an input. fontSize, weight, padLeft and top describe the
+// input's text metrics; top is true for a multi-line title that starts at
+// the top of its box. The chip gets padding, and a little more on the right
+// when text follows, so the next words stay clear of the highlighted date.
+func (u *uiApp) titleDateHighlight(c *ui.Context, in ui.Element, text, offText string, fontSize float32, weight int, padLeft float32, top bool) ui.Element {
+	start, end, ok := u.titleDateSpan(text, offText)
+	if !ok {
+		return in
+	}
+	runes := []rune(text)
+	if start < 0 {
+		start = 0
+	}
+	if end > len(runes) {
+		end = len(runes)
+	}
+	if start >= end {
+		return in
+	}
+	prefix := string(runes[:start])
+	target := string(runes[start:end])
+	pw, _ := c.MeasureText(0, ui.Span{Text: prefix, Size: fontSize, Weight: weight})
+	tw, th := c.MeasureText(0, ui.Span{Text: target, Size: fontSize, Weight: weight})
+	if tw <= 0 || th <= 0 {
+		return in
+	}
+	bg := c.Theme().Accent.Alpha(0.22)
+	in = in.Draw(func(p *ui.Painter, r ui.Rect) {
+		y := r.Y + (r.H-th)/2
+		if top {
+			y = r.Y + 2
+		}
+		p.Fill(ui.Rect{X: r.X + padLeft + pw - 3, Y: y - 2, W: tw + 5, H: th + 4}, bg, 4)
+	})
+	return in
+}
+
+// titleDateCancelled reports whether title still contains the date
+// expression whose recognition was cancelled.
+func titleDateCancelled(offText, title string) bool {
+	return offText != "" && strings.Contains(title, offText)
+}
+
+// separateTitleDate inserts a space after a recognized date when the title
+// continues directly with other text, so the highlighted date does not touch
+// the following words. It returns the updated selection for the insertion.
+func (u *uiApp) separateTitleDate(text, offText string, selStart, selEnd int) (string, int, int, bool) {
+	start, end, ok := u.titleDateSpan(text, offText)
+	if !ok {
+		return text, selStart, selEnd, false
+	}
+	_ = start
+	runes := []rune(text)
+	if end <= 0 || end >= len(runes) || unicode.IsSpace(runes[end]) {
+		return text, selStart, selEnd, false
+	}
+	next := make([]rune, 0, len(runes)+1)
+	next = append(next, runes[:end]...)
+	next = append(next, ' ')
+	next = append(next, runes[end:]...)
+	if selStart >= end {
+		selStart++
+	}
+	if selEnd >= end {
+		selEnd++
+	}
+	return string(next), selStart, selEnd, true
+}
+
+// titleForNewTodo splits typed text into the stored title and a due date
+// recognized in it. A recognized date is removed from the title and returned
+// as due; when skipDate is set the date words stay in the title.
+func (u *uiApp) titleForNewTodo(text string, skipDate bool) (string, time.Time, bool) {
+	title := strings.TrimSpace(text)
+	if skipDate || !u.app.Settings.ParseTitleDates {
+		return title, time.Time{}, false
+	}
+	start, end, due, ok := titleDueSpan(text, time.Now())
+	if !ok {
+		return title, time.Time{}, false
+	}
+	runes := []rune(text)
+	stripped := strings.TrimSpace(string(runes[:start]) + string(runes[end:]))
+	if stripped == "" {
+		stripped = title
+	}
+	return stripped, due, true
 }

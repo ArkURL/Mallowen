@@ -221,12 +221,22 @@ type uiApp struct {
 	commentAnimGen    int
 	swipe             map[string]*mobile.SwipeState
 
-	draftTitle   string
-	draftFor     string
-	due          time.Time
-	reminderOn   bool
-	reminderLead int
-	titleTimer   *time.Timer
+	draftTitle          string
+	draftFor            string
+	titleDateOffText    string
+	titleDates          map[string]time.Time
+	newTodoDateOffText  string
+	newChildDateOffText string
+	titleSelStart       int
+	titleSelEnd         int
+	newTodoSelStart     int
+	newTodoSelEnd       int
+	newChildSelStart    int
+	newChildSelEnd      int
+	due                 time.Time
+	reminderOn          bool
+	reminderLead        int
+	titleTimer          *time.Timer
 
 	doc    *richtext.Document
 	docFor string
@@ -481,6 +491,7 @@ func (u *uiApp) syncDrafts() {
 	u.focusSubtask = false
 	u.titleEditing = false
 	u.focusTitle = false
+	u.titleDateOffText = ""
 	u.cancelCommentEdit()
 	u.commentFollow = false
 	u.clearImagePreview()
@@ -742,13 +753,14 @@ func (u *uiApp) unarchiveProject(id string) {
 
 // addTodoTitle adds a root todo to the current project, applying the
 // view's due defaults and any date written in the title.
-func (u *uiApp) addTodoTitle(title string) error {
+func (u *uiApp) addTodoTitle(text string, skipDate bool) error {
+	title, due, hasDue := u.titleForNewTodo(text, skipDate)
 	ctx := context.Background()
 	id, err := u.app.AddTodo(ctx, title, "")
 	if err != nil {
 		return err
 	}
-	if due, ok := u.parseTitleDueFor(title); ok {
+	if hasDue {
 		if err := u.app.SetDue(ctx, id, due); err != nil {
 			return err
 		}
@@ -757,64 +769,102 @@ func (u *uiApp) addTodoTitle(title string) error {
 	return nil
 }
 
+// cancelTitleDateKey handles Delete/Backspace while a date is highlighted:
+// the first press cancels recognition and removes the highlight instead of
+// deleting text, so the date words can stay in the title.
+func (u *uiApp) cancelTitleDateKey(k ui.TextKey, text string, selStart, selEnd int, offText *string) bool {
+	if k.Mods != 0 || (k.Key != ui.KeyBackspace && k.Key != ui.KeyDelete) {
+		return false
+	}
+	start, end, ok := u.titleDateSpan(text, *offText)
+	if !ok {
+		return false
+	}
+	if selStart != selEnd || selStart != end {
+		return false
+	}
+	runes := []rune(text)
+	if start < 0 || end > len(runes) || start >= end {
+		return false
+	}
+	*offText = string(runes[start:end])
+	if u.win != nil {
+		u.win.Invalidate()
+	}
+	return true
+}
+
 func (u *uiApp) addRootTodo() {
 	title := strings.TrimSpace(u.newTodo)
 	if title == "" {
 		return
 	}
-	if err := u.addTodoTitle(title); err != nil {
+	if err := u.addTodoTitle(u.newTodo, titleDateCancelled(u.newTodoDateOffText, title)); err != nil {
 		u.fail(err)
 		return
 	}
 	u.newTodo = ""
+	u.newTodoDateOffText = ""
 }
 
 func (u *uiApp) addSubtask(parent string) {
-	title := strings.TrimSpace(u.newChild)
-	if title == "" {
+	if strings.TrimSpace(u.newChild) == "" {
 		return
 	}
+	skipDate := titleDateCancelled(u.newChildDateOffText, strings.TrimSpace(u.newChild))
+	title, due, hasDue := u.titleForNewTodo(u.newChild, skipDate)
 	ctx := context.Background()
 	id, err := u.app.AddTodo(ctx, title, parent)
 	if err != nil {
 		u.fail(err)
 		return
 	}
-	if due, ok := u.parseTitleDueFor(title); ok {
+	if hasDue {
 		if err := u.app.SetDue(ctx, id, due); err != nil {
 			u.fail(err)
 			return
 		}
 	}
 	u.newChild = ""
+	u.newChildDateOffText = ""
 	u.subtaskOpen = true
 	u.focusSubtask = true
 }
 
 func (u *uiApp) saveTitleNow(id, title string) {
-	title = strings.TrimSpace(title)
-	if title == "" {
+	trimmed := strings.TrimSpace(title)
+	if trimmed == "" {
 		return
 	}
+	skipDate := titleDateCancelled(u.titleDateOffText, trimmed)
+	storedTitle, newDue, hasDue := u.titleForNewTodo(title, skipDate)
 	ctx := context.Background()
 	oldTitle := ""
 	if t := u.locateTodo(id); t != nil {
 		oldTitle = t.Title
 	}
-	if err := u.app.SetTitle(ctx, id, title); err != nil {
+	if err := u.app.SetTitle(ctx, id, storedTitle); err != nil {
 		u.fail(err)
 		return
 	}
-	if !u.app.Settings.ParseTitleDates {
-		return
-	}
-	now := time.Now()
-	oldDue, oldOK := parseTitleDue(oldTitle, now)
-	newDue, newOK := parseTitleDue(title, now)
-	if newOK && (!oldOK || !newDue.Equal(oldDue)) {
-		if err := u.app.SetDue(ctx, id, newDue); err != nil {
-			u.fail(err)
+	if hasDue {
+		prevDue, hadPrev := u.titleDates[id]
+		if !hadPrev {
+			if oldDue, oldOK := parseTitleDue(oldTitle, time.Now()); oldOK {
+				prevDue, hadPrev = oldDue, true
+			}
 		}
+		if !hadPrev || !newDue.Equal(prevDue) {
+			if err := u.app.SetDue(ctx, id, newDue); err != nil {
+				u.fail(err)
+			}
+		}
+		if u.titleDates == nil {
+			u.titleDates = map[string]time.Time{}
+		}
+		u.titleDates[id] = newDue
+	} else if skipDate {
+		delete(u.titleDates, id)
 	}
 }
 
@@ -1995,11 +2045,7 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 							ui.Text(c, u.t("app.day_empty")).FontSize(11).TextColor(th.TextMuted)
 						})
 					} else {
-						ui.Column(c).AlignSelf(ui.Stretch).Children(func() {
-							for _, id := range ids {
-								u.row(c, id, true)
-							}
-						})
+						u.upcomingDayRows(c, ids)
 					}
 				})
 				shown += len(ids)
@@ -2012,6 +2058,115 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 				})
 			}
 		})
+	})
+}
+
+// daySchedule splits a day's todo ids into all-day items and timed items
+// grouped by their local hour.
+func (u *uiApp) daySchedule(ids []string) (allDay []string, byHour map[int][]string) {
+	byHour = make(map[int][]string)
+	for _, id := range ids {
+		t := u.todoByID(id)
+		if t == nil || t.DueAt == 0 {
+			allDay = append(allDay, id)
+			continue
+		}
+		due := time.UnixMicro(t.DueAt).Local()
+		if allDayDue(due) {
+			allDay = append(allDay, id)
+			continue
+		}
+		byHour[due.Hour()] = append(byHour[due.Hour()], id)
+	}
+	for h := range byHour {
+		sort.SliceStable(byHour[h], func(i, j int) bool {
+			a, b := u.todoByID(byHour[h][i]), u.todoByID(byHour[h][j])
+			if a == nil || b == nil {
+				return false
+			}
+			return a.DueAt < b.DueAt
+		})
+	}
+	return allDay, byHour
+}
+
+// hourLabel formats a whole hour with the user's clock format.
+func (u *uiApp) hourLabel(hour int) string {
+	now := time.Now()
+	return u.clockLabel(time.Date(now.Year(), now.Month(), now.Day(), hour, 0, 0, 0, now.Location()))
+}
+
+// upcomingDayRows draws a day's tasks as an all-day list followed by an
+// hourly timeline.
+func (u *uiApp) upcomingDayRows(c *ui.Context, ids []string) {
+	th := c.Theme()
+	allDay, byHour := u.daySchedule(ids)
+	if len(allDay) > 0 {
+		if len(byHour) > 0 {
+			ui.Row(c).AlignSelf(ui.Stretch).Padding(6, 12, 2, 12).Children(func() {
+				ui.Text(c, u.t("app.all_day")).FontSize(9.5).Bold().TextColor(th.TextMuted)
+			})
+		}
+		ui.Column(c).AlignSelf(ui.Stretch).Children(func() {
+			for _, id := range allDay {
+				u.row(c, id, true)
+			}
+		})
+	}
+	if len(byHour) == 0 {
+		return
+	}
+	minHour, maxHour := 23, 0
+	for h := range byHour {
+		if h < minHour {
+			minHour = h
+		}
+		if h > maxHour {
+			maxHour = h
+		}
+	}
+	startHour := minHour - 1
+	if startHour < 0 {
+		startHour = 0
+	}
+	endHour := maxHour + 1
+	if endHour > 23 {
+		endHour = 23
+	}
+	if len(allDay) > 0 {
+		ui.Divider(c)
+	}
+	ui.Column(c).AlignSelf(ui.Stretch).Padding(4, 0, 6, 0).Children(func() {
+		for h := startHour; h <= endHour; h++ {
+			at := byHour[h]
+			ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
+				label := ui.Text(c, u.hourLabel(h)).FontSize(10).Width(58).TextAlign(ui.End).Padding(7, 6)
+				if len(at) > 0 {
+					label.Bold().TextColor(th.Accent)
+				} else {
+					label.TextColor(th.TextMuted.Alpha(0.75))
+				}
+				line := ui.Column(c).Width(18).AlignItems(ui.Center).Children(func() {
+					dot := ui.Column(c).Width(7).Height(7).Radius(4).MarginTop(7)
+					if len(at) > 0 {
+						dot.Background(th.Accent)
+					} else {
+						dot.Background(th.Border)
+					}
+					ui.Column(c).Width(1).Grow(1).Background(th.Border)
+				})
+				_ = line
+				ui.Column(c).Grow(1).Padding(0, 10, 0, 8).Children(func() {
+					if len(at) == 0 {
+						ui.Column(c).Height(22)
+						return
+					}
+					for _, id := range at {
+						u.row(c, id, true)
+					}
+				})
+			})
+		}
 	})
 }
 
@@ -2089,9 +2244,25 @@ func (u *uiApp) content(c *ui.Context) {
 				if u.app.View == app.ViewUpcoming && u.upcomingDay > 0 {
 					hint = u.tf("app.add_to_day", u.shortDate(u.upcomingDays()[u.upcomingDay-1]))
 				}
+				u.clearTitleDateOff(&u.newTodoDateOffText, u.newTodo)
+				titleText, selS, selE, shifted := u.separateTitleDate(u.newTodo, u.newTodoDateOffText, u.newTodoSelStart, u.newTodoSelEnd)
+				if shifted {
+					u.newTodo = titleText
+				}
 				in := ui.TextInputBase(c, &u.newTodo).FontSize(12.5).Grow(1).Placeholder(hint)
+				if shifted {
+					in.SetTextSelection(selS, selE)
+				}
+				if start, end, ok := u.titleDateSpan(u.newTodo, u.newTodoDateOffText); ok {
+					in.TextRanges(ui.TextRange{Start: start, End: end, Color: c.Theme().Accent})
+				}
+				in = u.titleDateHighlight(c, in, u.newTodo, u.newTodoDateOffText, 12.5, 400, 0, false)
+				u.newTodoSelStart, u.newTodoSelEnd = in.TextSelection()
 				in.OnSubmit(u.addRootTodo)
 				in.OnShortcut(shortcutMod(), ui.KeyEnter, u.addRootTodo)
+				in.OnTextKey(func(k ui.TextKey) bool {
+					return u.cancelTitleDateKey(k, u.newTodo, u.newTodoSelStart, u.newTodoSelEnd, &u.newTodoDateOffText)
+				})
 				ui.Text(c, "Enter").FontSize(9).TextColor(c.Theme().TextMuted)
 			})
 		}
@@ -2189,9 +2360,12 @@ func (u *uiApp) openSearchPalette() {
 // quickAddState is the ⌘N quick add dialog: one title field that adds the
 // todo to the current project on Enter.
 type quickAddState struct {
-	open  bool
-	title string
-	focus bool
+	open        bool
+	title       string
+	focus       bool
+	dateOffText string
+	selStart    int
+	selEnd      int
 }
 
 // openQuickAddDialog shows the quick add dialog with an empty field.
@@ -2199,12 +2373,14 @@ func (u *uiApp) openQuickAddDialog() {
 	u.quickAdd.open = true
 	u.quickAdd.title = ""
 	u.quickAdd.focus = true
+	u.quickAdd.dateOffText = ""
 }
 
 func (u *uiApp) closeQuickAddDialog() {
 	u.quickAdd.open = false
 	u.quickAdd.title = ""
 	u.quickAdd.focus = false
+	u.quickAdd.dateOffText = ""
 }
 
 // submitQuickAddDialog adds the typed title to the current project and
@@ -2214,7 +2390,7 @@ func (u *uiApp) submitQuickAddDialog() {
 	if title == "" {
 		return
 	}
-	if err := u.addTodoTitle(title); err != nil {
+	if err := u.addTodoTitle(u.quickAdd.title, titleDateCancelled(u.quickAdd.dateOffText, title)); err != nil {
 		u.fail(err)
 		return
 	}
@@ -2252,13 +2428,29 @@ func (u *uiApp) quickAddDialog(c *ui.Context) {
 			Background(th.Background).Border(1, th.Border).Radius(14).Label(u.t("app.quick_add_title"))
 		ui.Row(c).AlignSelf(ui.Stretch).Height(54).Padding(0, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			components.Icon(c, lucide.SquarePen).Size(16, 16).TextColor(th.TextMuted)
+			u.clearTitleDateOff(&u.quickAdd.dateOffText, u.quickAdd.title)
+			titleText, selS, selE, shifted := u.separateTitleDate(u.quickAdd.title, u.quickAdd.dateOffText, u.quickAdd.selStart, u.quickAdd.selEnd)
+			if shifted {
+				u.quickAdd.title = titleText
+			}
 			in := ui.TextInput(c, &u.quickAdd.title).Height(30).Grow(1).
 				Placeholder(hint).Label(u.t("app.quick_add_title"))
 			in.Background(ui.RGBA(0, 0, 0, 0)).Border(0, th.Border)
+			if shifted {
+				in.SetTextSelection(selS, selE)
+			}
+			if start, end, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); ok {
+				in.TextRanges(ui.TextRange{Start: start, End: end, Color: th.Accent})
+			}
+			in = u.titleDateHighlight(c, in, u.quickAdd.title, u.quickAdd.dateOffText, th.FontSize, 400, th.Space(2.5), false)
+			u.quickAdd.selStart, u.quickAdd.selEnd = in.TextSelection()
 			in.OnSubmit(u.submitQuickAddDialog)
 			in.OnTextKey(func(k ui.TextKey) bool {
 				if k.Key == ui.KeyEscape {
 					u.closeQuickAddDialog()
+					return true
+				}
+				if u.cancelTitleDateKey(k, u.quickAdd.title, u.quickAdd.selStart, u.quickAdd.selEnd, &u.quickAdd.dateOffText) {
 					return true
 				}
 				return false
@@ -3615,7 +3807,21 @@ func (u *uiApp) detail(c *ui.Context) {
 			ui.Column(c).Gap(12).Children(func() {
 				ui.Row(c).AlignSelf(ui.Stretch).Children(func() {
 					if u.titleEditing {
+						u.clearTitleDateOff(&u.titleDateOffText, u.draftTitle)
+						titleText, selS, selE, shifted := u.separateTitleDate(u.draftTitle, u.titleDateOffText, u.titleSelStart, u.titleSelEnd)
+						if shifted {
+							u.draftTitle = titleText
+						}
 						title := ui.TextAreaBase(c, &u.draftTitle).FontSize(19).Bold().Grow(1).MinHeight(0)
+						if shifted {
+							title.SetTextSelection(selS, selE)
+							u.scheduleTitleSave(t.ID, u.draftTitle)
+						}
+						if start, end, ok := u.titleDateSpan(u.draftTitle, u.titleDateOffText); ok {
+							title.TextRanges(ui.TextRange{Start: start, End: end, Color: c.Theme().Accent})
+						}
+						title = u.titleDateHighlight(c, title, u.draftTitle, u.titleDateOffText, 19, 700, 0, true)
+						u.titleSelStart, u.titleSelEnd = title.TextSelection()
 						if u.focusTitle {
 							title.AutoFocus()
 							u.focusTitle = false
@@ -3629,15 +3835,23 @@ func (u *uiApp) detail(c *ui.Context) {
 							}
 							u.saveTitleNow(t.ID, u.draftTitle)
 							u.titleEditing = false
+							u.titleDateOffText = ""
 						}
 						title.OnTextKey(func(k ui.TextKey) bool {
 							if k.Key == ui.KeyEscape {
 								u.titleEditing = false
+								u.titleDateOffText = ""
 								u.draftTitle = t.Title
 								return true
 							}
 							if k.Key == ui.KeyEnter && (k.Mods == 0 || k.Mods == shortcutMod()) {
 								saveTitle()
+								return true
+							}
+							if u.cancelTitleDateKey(k, u.draftTitle, u.titleSelStart, u.titleSelEnd, &u.titleDateOffText) {
+								if u.titleTimer != nil {
+									u.titleTimer.Stop()
+								}
 								return true
 							}
 							return false
@@ -3651,6 +3865,7 @@ func (u *uiApp) detail(c *ui.Context) {
 						if title.Clicked() {
 							u.titleEditing = true
 							u.focusTitle = true
+							u.titleDateOffText = ""
 							u.draftTitle = t.Title
 						}
 					}
@@ -3716,44 +3931,6 @@ func (u *uiApp) detail(c *ui.Context) {
 				}
 
 				u.prioritySelect(c, t)
-
-				projects := make([]domain.Project, 0, len(u.app.Projects))
-				for _, p := range u.app.Projects {
-					if p.ArchivedAt == 0 || p.ID == t.ProjectID {
-						projects = append(projects, p)
-					}
-				}
-				if len(projects) > 1 {
-					ui.Row(c).Gap(6).AlignSelf(ui.Stretch).Children(func() {
-						components.Icon(c, lucide.Folder).Size(13, 13).TextColor(c.Theme().TextMuted)
-						names := make([]string, 0, len(projects))
-						ids := make([]string, 0, len(projects))
-						selected := ""
-						for _, p := range projects {
-							label := u.projectLabel(p)
-							names = append(names, label)
-							ids = append(ids, p.ID)
-							if p.ID == t.ProjectID {
-								selected = label
-							}
-						}
-						sel := ui.Select(c, &selected, names).Grow(1).Label(u.t("app.project"))
-						if sel.Changed() {
-							for i, name := range names {
-								if name != selected {
-									continue
-								}
-								if err := u.app.MoveToProject(ctx, t.ID, ids[i]); err != nil {
-									u.fail(err)
-								} else {
-									c.Toast(u.tf("status.moved_to", name))
-								}
-								break
-							}
-							u.draftFor = ""
-						}
-					})
-				}
 
 				u.conflictBanner(c, t.ID)
 				ui.Divider(c)
@@ -3848,18 +4025,32 @@ func (u *uiApp) detail(c *ui.Context) {
 							bubble.Children(func() {
 								components.Icon(c, lucide.CornerDownRight).Size(11, 11).TextColor(c.Theme().Accent)
 							})
+							u.clearTitleDateOff(&u.newChildDateOffText, u.newChild)
+							titleText, selS, selE, shifted := u.separateTitleDate(u.newChild, u.newChildDateOffText, u.newChildSelStart, u.newChildSelEnd)
+							if shifted {
+								u.newChild = titleText
+							}
 							in := ui.TextInput(c, &u.newChild).Height(28).Grow(1).Placeholder(u.t("app.subtask_hint"))
+							if shifted {
+								in.SetTextSelection(selS, selE)
+							}
+							if start, end, ok := u.titleDateSpan(u.newChild, u.newChildDateOffText); ok {
+								in.TextRanges(ui.TextRange{Start: start, End: end, Color: c.Theme().Accent})
+							}
+							in = u.titleDateHighlight(c, in, u.newChild, u.newChildDateOffText, c.Theme().FontSize, 400, 1+c.Theme().Space(2.5), false)
+							u.newChildSelStart, u.newChildSelEnd = in.TextSelection()
 							if u.focusSubtask {
 								in.Focus()
 								u.focusSubtask = false
 							}
 							in.OnTextKey(func(k ui.TextKey) bool {
-								if k.Key != ui.KeyEscape {
-									return false
+								if k.Key == ui.KeyEscape {
+									u.subtaskOpen = false
+									u.newChild = ""
+									u.newChildDateOffText = ""
+									return true
 								}
-								u.subtaskOpen = false
-								u.newChild = ""
-								return true
+								return u.cancelTitleDateKey(k, u.newChild, u.newChildSelStart, u.newChildSelEnd, &u.newChildDateOffText)
 							})
 							in.OnSubmit(func() { u.addSubtask(t.ID) })
 							in.OnShortcut(shortcutMod(), ui.KeyEnter, func() { u.addSubtask(t.ID) })

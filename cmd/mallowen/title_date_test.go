@@ -79,13 +79,13 @@ func TestQuickAddParsesTitleDate(t *testing.T) {
 
 	var found *domain.Todo
 	for i := range u.app.AllTodos {
-		if u.app.AllTodos[i].Title == title {
+		if u.app.AllTodos[i].Title == "买礼物" {
 			found = &u.app.AllTodos[i]
 			break
 		}
 	}
 	if found == nil {
-		t.Fatalf("todo %q was not added", title)
+		t.Fatalf("stripped todo was not added: %v", todoTitles(u.app.AllTodos))
 	}
 	want, ok := parseTitleDue(title, time.Now())
 	if !ok {
@@ -143,6 +143,9 @@ func TestTitleEditParsesDate(t *testing.T) {
 	if todo == nil || todo.DueAt != want.UnixMicro() {
 		t.Fatalf("due after title edit = %+v, want %s", todo, want)
 	}
+	if todo.Title != "写报告" {
+		t.Fatalf("title = %q, want date stripped", todo.Title)
+	}
 
 	manual := titleDateAt(2026, 12, 30, 10, 0, 0)
 	if err := u.app.SetDue(ctx, id, manual); err != nil {
@@ -177,4 +180,249 @@ func TestSettingsShowsParseTitleDates(t *testing.T) {
 		t.Fatalf("English parse title dates setting missing: %q", st.Texts())
 	}
 	u.app.Language = i18n.ZH
+}
+
+func TestQuickAddBackspaceCancelsTitleDate(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	tt.Key(shortcutMod(), ui.KeyN)
+	tt.Frame()
+	title := "12月29日"
+	tt.Type(title)
+	tt.Frame()
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); !ok {
+		t.Fatal("date was not recognized before cancelling")
+	}
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if !u.quickAdd.open {
+		t.Fatal("Backspace closed the dialog")
+	}
+	if u.quickAdd.title != title {
+		t.Fatalf("Backspace changed the title: %q", u.quickAdd.title)
+	}
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); ok {
+		t.Fatal("Backspace did not cancel date recognition")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	var found *domain.Todo
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].Title == title {
+			found = &u.app.AllTodos[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("todo %q was not added", title)
+	}
+	if want, ok := parseTitleDue(title, time.Now()); ok && found.DueAt == want.UnixMicro() {
+		t.Fatalf("cancelled title date still set due: %s", time.UnixMicro(found.DueAt))
+	}
+}
+
+func TestInlineAddBackspaceCancelsTitleDate(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	hint, ok := tt.Find("Enter")
+	if !ok {
+		t.Fatal("inline add hint not found")
+	}
+	tt.ClickAt(hint.X-100, hint.Y+hint.H/2)
+	tt.Frame()
+	title := "12月30日"
+	tt.Type(title)
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if u.newTodo != title {
+		t.Fatalf("Backspace changed the input instead of cancelling the date: %q", u.newTodo)
+	}
+	if _, _, ok := u.titleDateSpan(u.newTodo, u.newTodoDateOffText); ok {
+		t.Fatal("Backspace did not cancel date recognition")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	var found *domain.Todo
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].Title == title {
+			found = &u.app.AllTodos[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("todo %q was not added", title)
+	}
+	if want, ok := parseTitleDue(title, time.Now()); ok && found.DueAt == want.UnixMicro() {
+		t.Fatalf("cancelled title date still set due: %s", time.UnixMicro(found.DueAt))
+	}
+}
+
+func TestTitleDueSpan(t *testing.T) {
+	now := titleDateAt(2026, 12, 22, 10, 0, 0)
+	cases := []struct {
+		title      string
+		start, end int
+	}{
+		{"12月28日 下午3点 开会", 0, 11},
+		{"开会 明天 上午9点", 3, 10},
+		{"no date here", 0, 0},
+	}
+	for _, tc := range cases {
+		start, end, _, ok := titleDueSpan(tc.title, now)
+		if tc.start == 0 && tc.end == 0 {
+			if ok {
+				t.Errorf("%q: unexpected span %d-%d", tc.title, start, end)
+			}
+			continue
+		}
+		if !ok || start != tc.start || end != tc.end {
+			t.Errorf("%q: span = %d-%d, ok=%v; want %d-%d", tc.title, start, end, ok, tc.start, tc.end)
+		}
+	}
+}
+
+func TestTitleDateBackspaceOnlyCancelsRightAfterDate(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	tt.Key(shortcutMod(), ui.KeyN)
+	tt.Frame()
+	tt.Type("下周一 开会")
+	tt.Frame()
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); !ok {
+		t.Fatal("date was not recognized")
+	}
+	// The caret is after "开会", not right after the date: Backspace deletes text.
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if u.quickAdd.title != "下周一 开" {
+		t.Fatalf("Backspace did not delete text: %q", u.quickAdd.title)
+	}
+	if u.quickAdd.dateOffText != "" {
+		t.Fatal("Backspace away from the date cancelled recognition")
+	}
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); !ok {
+		t.Fatal("date recognition was lost after editing later text")
+	}
+}
+
+func TestTitleDateCancelPersistsWhileTyping(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	tt.Key(shortcutMod(), ui.KeyN)
+	tt.Frame()
+	tt.Type("下周一")
+	tt.Frame()
+	// The caret is right after the date: Backspace cancels recognition.
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if u.quickAdd.title != "下周一" {
+		t.Fatalf("Backspace changed the title: %q", u.quickAdd.title)
+	}
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); ok {
+		t.Fatal("date was not cancelled")
+	}
+	// Typing after the cancelled date keeps it cancelled.
+	tt.Type(" 开会")
+	tt.Frame()
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); ok {
+		t.Fatal("typing after the cancelled date restored recognition")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	var found *domain.Todo
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].Title == "下周一 开会" {
+			found = &u.app.AllTodos[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("todo keeping date as title was not added: %v", todoTitles(u.app.AllTodos))
+	}
+	if want, ok := parseTitleDue("下周一 开会", time.Now()); ok && found.DueAt == want.UnixMicro() {
+		t.Fatalf("cancelled date still set due: %s", time.UnixMicro(found.DueAt))
+	}
+}
+
+func TestTitleDateRecognizedAfterDeletingAndRetyping(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	tt.Key(shortcutMod(), ui.KeyN)
+	tt.Frame()
+	tt.Type("下周一")
+	tt.Frame()
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); ok {
+		t.Fatal("date was not cancelled")
+	}
+	// Deleting the cancelled date drops the cancellation.
+	tt.Key(0, ui.KeyBackspace)
+	tt.Frame()
+	if u.quickAdd.title != "下周" {
+		t.Fatalf("title after deleting date = %q, want %q", u.quickAdd.title, "下周")
+	}
+	// Typing the date again recognizes it.
+	tt.Type("一")
+	tt.Frame()
+	if _, _, ok := u.titleDateSpan(u.quickAdd.title, u.quickAdd.dateOffText); !ok {
+		t.Fatal("retyped date was not recognized")
+	}
+	if u.quickAdd.dateOffText != "" {
+		t.Fatalf("date cancellation was not cleared: %q", u.quickAdd.dateOffText)
+	}
+}
+
+func TestTitleDateSeparatesFollowingText(t *testing.T) {
+	u := previewUI(t)
+	tt := ui.NewTester(u.previewView, 1340, 840)
+	styleTester(tt)
+	tt.Frame()
+	tt.Key(shortcutMod(), ui.KeyN)
+	tt.Frame()
+	tt.Type("明天开会")
+	tt.Frame()
+	if u.quickAdd.title != "明天 开会" {
+		t.Fatalf("title = %q, want %q", u.quickAdd.title, "明天 开会")
+	}
+	tt.Type("议")
+	tt.Frame()
+	if u.quickAdd.title != "明天 开会议" {
+		t.Fatalf("typing after separation = %q, want %q", u.quickAdd.title, "明天 开会议")
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	var found *domain.Todo
+	for i := range u.app.AllTodos {
+		if u.app.AllTodos[i].Title == "开会议" {
+			found = &u.app.AllTodos[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("stripped todo was not added: %v", todoTitles(u.app.AllTodos))
+	}
+	want, ok := parseTitleDue("明天 开会议", time.Now())
+	if !ok || found.DueAt != want.UnixMicro() {
+		t.Fatalf("due = %s, want %s", time.UnixMicro(found.DueAt), want)
+	}
+}
+
+func todoTitles(todos []domain.Todo) []string {
+	out := make([]string, 0, len(todos))
+	for _, todo := range todos {
+		out = append(out, todo.Title)
+	}
+	return out
 }

@@ -102,7 +102,7 @@ func TestCmdNQuickAddDialogParsesTitleDate(t *testing.T) {
 	tt.Frame()
 	var found bool
 	for _, todo := range u.app.AllTodos {
-		if todo.Title != title {
+		if todo.Title != "弹窗任务" {
 			continue
 		}
 		found = true
@@ -112,6 +112,6 @@ func TestCmdNQuickAddDialogParsesTitleDate(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("todo %q was not created", title)
+		t.Fatalf("stripped todo was not created: %v", todoTitles(u.app.AllTodos))
 	}
 }
