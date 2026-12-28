@@ -473,20 +473,19 @@ func (a *App) SetTitle(ctx context.Context, id, title string) error {
 // parent completes every unfinished descendant with it, so none of them is
 // left behind as a stray root, and restoring brings them back.
 func (a *App) SetDone(ctx context.Context, id string, done bool) error {
-	status := 0
-	var completed int64
-	if done {
-		status = 1
-		completed = time.Now().UnixMicro()
+	todos, err := a.store.ListAllTodos(ctx)
+	if err != nil {
+		return err
 	}
-	todos := make(map[string]domain.Todo, len(a.AllTodos))
-	for _, t := range a.AllTodos {
-		todos[t.ID] = t
+	byID := make(map[string]domain.Todo, len(todos))
+	for _, t := range todos {
+		byID[t.ID] = t
 	}
-	parentCompleted := todos[id].CompletedAt
-	ids := append([]string{id}, a.descendantIDs(id)...)
+	parentCompleted := byID[id].CompletedAt
+	ids := append([]string{id}, descendantIDs(todos, id)...)
+	targets := make([]string, 0, len(ids))
 	for _, tid := range ids {
-		t, ok := todos[tid]
+		t, ok := byID[tid]
 		if !ok || t.DeletedAt != 0 {
 			continue
 		}
@@ -504,10 +503,10 @@ func (a *App) SetDone(ctx context.Context, id string, done bool) error {
 				continue
 			}
 		}
-		if err := a.store.UpdateTodo(ctx, tid, "status", status); err != nil {
-			return err
-		}
-		if err := a.store.UpdateTodo(ctx, tid, "completed_at", completed); err != nil {
+		targets = append(targets, tid)
+	}
+	if len(targets) > 0 {
+		if err := a.store.SetTodosDone(ctx, targets, done); err != nil {
 			return err
 		}
 	}
@@ -515,9 +514,9 @@ func (a *App) SetDone(ctx context.Context, id string, done bool) error {
 }
 
 // descendantIDs returns the ids of every todo below id, breadth first.
-func (a *App) descendantIDs(id string) []string {
+func descendantIDs(todos []domain.Todo, id string) []string {
 	children := make(map[string][]string)
-	for _, t := range a.AllTodos {
+	for _, t := range todos {
 		if t.DeletedAt != 0 || t.ParentID == "" {
 			continue
 		}
@@ -566,13 +565,33 @@ func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {
 }
 
 func (a *App) DeleteTodo(ctx context.Context, id string) error {
-	if err := a.store.DeleteTodo(ctx, id); err != nil {
-		return err
+	_, err := a.DeleteTodoWithUndo(ctx, id)
+	return err
+}
+
+// DeleteTodoWithUndo deletes a todo and returns the deletion marker that
+// RestoreTodo takes to bring the subtree back.
+func (a *App) DeleteTodoWithUndo(ctx context.Context, id string) (int64, error) {
+	deletedAt, err := a.store.DeleteTodoAt(ctx, id)
+	if err != nil {
+		return 0, err
 	}
 	if a.SelectedTodo == id {
 		a.SelectedTodo = ""
 	}
 	a.Status = "status.todo_deleted"
+	if err := a.Reload(ctx); err != nil {
+		return 0, err
+	}
+	return deletedAt, nil
+}
+
+// RestoreTodo undoes a deletion made by DeleteTodoWithUndo.
+func (a *App) RestoreTodo(ctx context.Context, deletedAt int64) error {
+	if err := a.store.RestoreTodo(ctx, deletedAt); err != nil {
+		return err
+	}
+	a.Status = ""
 	return a.Reload(ctx)
 }
 

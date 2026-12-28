@@ -587,6 +587,32 @@ func (s *Store) UpdateTodo(ctx context.Context, id, field string, value any) err
 	return err
 }
 
+// SetTodosDone sets status and completed_at for every id in a single
+// transaction, so a parent and all of its descendants change together.
+func (s *Store) SetTodosDone(ctx context.Context, ids []string, done bool) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	now := time.Now().UnixMicro()
+	status := 0
+	var completedAt int64
+	if done {
+		status = 1
+		completedAt = now
+	}
+	stmts := make([]mysqlite.Statement, 0, len(ids)*5)
+	for _, id := range ids {
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET status = ?, completed_at = ?, updated_at = ? WHERE id = ? AND deleted_at = 0",
+			Args: []any{status, completedAt, now, id},
+		})
+		stmts = append(stmts, s.record("todo", id, "status", status)...)
+		stmts = append(stmts, s.record("todo", id, "completed_at", completedAt)...)
+	}
+	_, err := s.db.Transaction(ctx, stmts)
+	return err
+}
+
 func (s *Store) MoveTodo(ctx context.Context, id, parentID, rank string) error {
 	now := time.Now().UnixMicro()
 	stmts := []mysqlite.Statement{{
@@ -830,13 +856,21 @@ func (s *Store) MoveTodoToProject(ctx context.Context, id, projectID string) err
 }
 
 func (s *Store) DeleteTodo(ctx context.Context, id string) error {
+	_, err := s.DeleteTodoAt(ctx, id)
+	return err
+}
+
+// DeleteTodoAt soft-deletes a todo and its live subtree and reminders. It
+// returns the deleted_at marker so the caller can offer an undo that restores
+// exactly this deletion.
+func (s *Store) DeleteTodoAt(ctx context.Context, id string) (int64, error) {
 	rows, err := s.db.Query(ctx, `WITH RECURSIVE tree(id) AS (
-		SELECT id FROM todo WHERE id = ?
+		SELECT id FROM todo WHERE id = ? AND deleted_at = 0
 		UNION ALL
-		SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id
+		SELECT t.id FROM todo t JOIN tree ON t.parent_id = tree.id AND t.deleted_at = 0
 	) SELECT id FROM tree`, id)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	now := time.Now().UnixMicro()
 	stmts := make([]mysqlite.Statement, 0, len(rows.Values)*2)
@@ -849,7 +883,7 @@ func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 		stmts = append(stmts, s.record("todo", rid, "deleted_at", now)...)
 		rems, err := s.db.Query(ctx, "SELECT id FROM reminder WHERE todo_id = ? AND deleted_at = 0", rid)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		for _, rr := range rems.Values {
 			reid := asString(rr[0])
@@ -861,7 +895,47 @@ func (s *Store) DeleteTodo(ctx context.Context, id string) error {
 		}
 	}
 	if len(stmts) == 0 {
-		return ErrNotFound
+		return 0, ErrNotFound
+	}
+	if _, err := s.db.Transaction(ctx, stmts); err != nil {
+		return 0, err
+	}
+	return now, nil
+}
+
+// RestoreTodo brings back the todos and reminders deleted with deletedAt.
+func (s *Store) RestoreTodo(ctx context.Context, deletedAt int64) error {
+	if deletedAt == 0 {
+		return nil
+	}
+	todoRows, err := s.db.Query(ctx, "SELECT id FROM todo WHERE deleted_at = ?", deletedAt)
+	if err != nil {
+		return err
+	}
+	remRows, err := s.db.Query(ctx, "SELECT id FROM reminder WHERE deleted_at = ?", deletedAt)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UnixMicro()
+	stmts := make([]mysqlite.Statement, 0, len(todoRows.Values)*2+len(remRows.Values)*2)
+	for _, r := range todoRows.Values {
+		rid := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE todo SET deleted_at = 0, updated_at = ? WHERE id = ?",
+			Args: []any{now, rid},
+		})
+		stmts = append(stmts, s.record("todo", rid, "deleted_at", 0)...)
+	}
+	for _, r := range remRows.Values {
+		reid := asString(r[0])
+		stmts = append(stmts, mysqlite.Statement{
+			SQL:  "UPDATE reminder SET deleted_at = 0, enabled = 1, updated_at = ? WHERE id = ?",
+			Args: []any{now, reid},
+		})
+		stmts = append(stmts, s.record("reminder", reid, "deleted_at", 0)...)
+	}
+	if len(stmts) == 0 {
+		return nil
 	}
 	_, err = s.db.Transaction(ctx, stmts)
 	return err

@@ -684,6 +684,7 @@ func (u *uiApp) applyShortcutBinding(action, binding string) {
 	u.app.Settings = s
 	u.cancelShortcutRecording()
 	u.saveSettings()
+	u.installAppMenu()
 }
 
 func (u *uiApp) settingsShortcuts(c *ui.Context) {
@@ -691,6 +692,7 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 	card := ui.Column(c).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(10).Padding(0, 4)
 	card.Children(func() {
 		actions := []struct{ action, label string }{
+			{"undo", u.t("settings.shortcut_undo")},
 			{"add", u.t("settings.shortcut_add")},
 			{"search", u.t("settings.shortcut_search")},
 			{"settings", u.t("settings.shortcut_settings")},
@@ -714,6 +716,7 @@ func (u *uiApp) settingsShortcuts(c *ui.Context) {
 			u.app.Settings = s
 			u.cancelShortcutRecording()
 			u.saveSettings()
+			u.installAppMenu()
 		}
 	})
 }
@@ -801,8 +804,12 @@ func (u *uiApp) settingsAbout(c *ui.Context) {
 	})
 }
 func (u *uiApp) saveDialog(title, defaultName string, filters []mygo.FileFilter) string {
+	parent := u.settingsWin
+	if parent == nil {
+		parent = u.win
+	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
-		Parent:      u.settingsWin,
+		Parent:      parent,
 		Title:       title,
 		DefaultPath: defaultName,
 		Filters:     filters,

@@ -137,3 +137,54 @@ func TestRestoringParentKeepsEarlierDoneChild(t *testing.T) {
 		t.Fatalf("parent or open child not reopened: %v", status)
 	}
 }
+
+func TestCompletingParentCompletesAllDescendants(t *testing.T) {
+	ctx := context.Background()
+	a := newTestApp(t)
+	parent, err := a.AddTodo(ctx, "Parent", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	ids = append(ids, parent)
+	for i := 0; i < 5; i++ {
+		child, err := a.AddTodo(ctx, "Child", parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, child)
+		for j := 0; j < 2; j++ {
+			grandchild, err := a.AddTodo(ctx, "Grandchild", child)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, grandchild)
+		}
+	}
+	if err := a.SetDone(ctx, parent, true); err != nil {
+		t.Fatal(err)
+	}
+	byID := make(map[string]int)
+	completedAt := make(map[string]int64)
+	for _, todo := range a.AllTodos {
+		byID[todo.ID] = todo.Status
+		completedAt[todo.ID] = todo.CompletedAt
+	}
+	wantCompleted := completedAt[parent]
+	if wantCompleted == 0 {
+		t.Fatal("parent has no completed_at")
+	}
+	for _, id := range ids {
+		if byID[id] != 1 || completedAt[id] != wantCompleted {
+			t.Fatalf("todo %s status=%d completed_at=%d, want status 1 completed_at %d", id, byID[id], completedAt[id], wantCompleted)
+		}
+	}
+	if err := a.SetDone(ctx, parent, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, todo := range a.AllTodos {
+		if todo.Status != 0 || todo.CompletedAt != 0 {
+			t.Fatalf("todo %s not restored: %+v", todo.ID, todo)
+		}
+	}
+}

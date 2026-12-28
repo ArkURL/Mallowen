@@ -34,4 +34,17 @@ func TestParseAndLabel(t *testing.T) {
 			t.Errorf("default %s = %q does not parse", action, binding)
 		}
 	}
+	cases := map[string]string{
+		"cmd+shift+n": "Cmd+Shift+N",
+		"cmd+,":       "Cmd+,",
+		"cmd+enter":   "Cmd+Enter",
+		"cmd+[":       "Cmd+[",
+		"alt+cmd+h":   "Cmd+Alt+H",
+		"":            "",
+	}
+	for binding, want := range cases {
+		if got := Accelerator(binding); got != want {
+			t.Errorf("Accelerator(%q) = %q, want %q", binding, got, want)
+		}
+	}
 }

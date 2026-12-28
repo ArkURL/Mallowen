@@ -19,7 +19,7 @@ func openCommentEditor(t *testing.T, u *uiApp) *ui.Tester {
 	tt := ui.NewTester(u.previewView, 1340, 840)
 	styleTester(tt)
 	tt.Frame()
-	if err := tt.Click("Rich text"); err != nil {
+	if err := tt.Click("富文本"); err != nil {
 		t.Fatalf("click editor: %v", err)
 	}
 	tt.Frame()

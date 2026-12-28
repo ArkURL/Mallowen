@@ -21,6 +21,7 @@ import (
 
 	"github.com/arkurl/Mallowen/internal/ui/sidebar"
 	"github.com/egoist/mygo"
+	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
@@ -133,6 +134,7 @@ type uiApp struct {
 	boardMode           bool
 	boardGroup          map[string]bool
 	focusTodoRow        bool
+	focusTodoRowScroll  bool
 	subtaskOpen         bool
 	confirmDelete       bool
 	agentInstalling     bool
@@ -173,6 +175,15 @@ type uiApp struct {
 	settingsSection     string
 	navBack             []string
 	navForward          []string
+	menu                *mygo.Menu
+	menuItems           map[string]*mygo.MenuItem
+	menuLabels          map[string]string
+	menuEnabled         map[string]bool
+	menuChecked         map[string]bool
+	pendingUI           func(*ui.Context)
+	undoAction          func()
+	undoGen             int
+	undoToastID         string
 
 	completingID      string
 	completingAt      time.Time
@@ -1027,6 +1038,7 @@ func (u *uiApp) focusSelectedTodoRow() {
 		return
 	}
 	u.focusTodoRow = true
+	u.focusTodoRowScroll = false
 	if u.win != nil {
 		u.win.Invalidate()
 	}
@@ -1318,7 +1330,7 @@ func (u *uiApp) deleteComment(c *ui.Context, cm domain.Comment) {
 	if u.commentEditID == cm.ID {
 		u.cancelCommentEdit()
 	}
-	c.ToastAction(u.t("status.comment_deleted"), u.t("app.undo"), func() {
+	u.showUndoToast(c, u.t("status.comment_deleted"), func() {
 		if err := u.app.RestoreComment(context.Background(), cm.ID); err != nil {
 			u.fail(err)
 		}
@@ -1759,27 +1771,12 @@ func (u *uiApp) bindShortcuts(c *ui.Context) {
 			}
 			u.requestDeleteTodo(t.ID)
 		}},
-		{"reminder", func() {
-			t := u.app.Todo(u.app.SelectedTodo)
-			if t == nil {
-				return
-			}
-			if u.app.ReminderFor(t.ID) != nil {
-				if err := u.app.ClearReminder(ctx, t.ID); err != nil {
-					u.fail(err)
-				}
-				u.draftFor = ""
-				return
-			}
-			if err := u.app.SetReminder(ctx, t.ID, u.reminderFor(t.ID)); err != nil {
-				u.fail(err)
-			}
-			u.draftFor = ""
-		}},
+		{"reminder", func() { u.toggleSelectedReminder() }},
+		{"undo", func() { u.undoCurrent() }},
 	}
 	for _, a := range actions {
-		if a.action == "delete" && c.FocusTakesText() {
-			// Cmd+Backspace in a text field deletes text, not the selected todo.
+		if (a.action == "delete" || a.action == "undo") && c.FocusTakesText() {
+			// Cmd+Backspace and Cmd+Z in a text field edit text, not the app.
 			continue
 		}
 		mods, key, ok := shortcuts.Parse(u.app.Settings.Shortcuts[a.action])
@@ -2019,6 +2016,12 @@ func (u *uiApp) upcomingBody(c *ui.Context) {
 }
 
 func (u *uiApp) content(c *ui.Context) {
+	if u.pendingUI != nil {
+		fn := u.pendingUI
+		u.pendingUI = nil
+		fn(c)
+	}
+	defer u.syncAppMenu()
 	u.bindShortcuts(c)
 	defer u.deleteConfirmDialog(c)
 	defer u.quickAddDialog(c)
@@ -2760,9 +2763,7 @@ func (u *uiApp) startComplete(c *ui.Context, id, title string) {
 			if u.activityWin != nil {
 				u.loadActivity()
 			}
-			if u.win != nil {
-				u.win.Invalidate()
-			}
+			u.revealUndoneTodo(id)
 			return
 		}
 		if u.completingID == id {
@@ -2773,7 +2774,7 @@ func (u *uiApp) startComplete(c *ui.Context, id, title string) {
 			}
 		}
 	}
-	c.ToastAction(u.tf("app.completed_toast", title), u.t("app.undo"), undo)
+	u.showUndoToast(c, u.tf("app.completed_toast", title), undo)
 	u.playSound(u.completeSoundPath())
 
 	if u.win == nil {
@@ -3239,11 +3240,31 @@ func (u *uiApp) startDeleteTodo(id string) {
 
 func (u *uiApp) commitDelete(id string) {
 	delete(u.swipe, id)
-	if err := u.app.DeleteTodo(context.Background(), id); err != nil {
+	title := ""
+	if t := u.locateTodo(id); t != nil {
+		title = t.Title
+	}
+	deletedAt, err := u.app.DeleteTodoWithUndo(context.Background(), id)
+	if err != nil {
 		u.fail(err)
 		return
 	}
 	u.draftFor = ""
+	if deletedAt == 0 {
+		return
+	}
+	u.pendingUI = func(c *ui.Context) {
+		u.showUndoToast(c, u.tf("app.deleted_toast", title), func() {
+			if err := u.app.RestoreTodo(context.Background(), deletedAt); err != nil {
+				u.fail(err)
+				return
+			}
+			u.revealUndoneTodo(id)
+		})
+	}
+	if u.win != nil {
+		u.win.Invalidate()
+	}
 }
 
 func (u *uiApp) deleteFromSwipe(id string) {
@@ -3363,6 +3384,7 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		}
 		if menuEntry(m, "subtask", u.t("app.add_subtask"), lucide.ListPlus).Chosen() {
 			u.openTodo(ctx, id)
+			u.syncDrafts()
 			u.subtaskOpen = true
 			u.focusSubtask = true
 		}
@@ -3472,7 +3494,12 @@ func (u *uiApp) rowBody(c *ui.Context, id string, fill bool) {
 		})
 		if u.focusTodoRow && id == u.app.SelectedTodo {
 			u.focusTodoRow = false
-			row.Focus(ui.FocusOptions{PreventScroll: true})
+			if u.focusTodoRowScroll {
+				u.focusTodoRowScroll = false
+				row.Focus()
+			} else {
+				row.Focus(ui.FocusOptions{PreventScroll: true})
+			}
 		}
 	})
 	if u.canReparentTodos() && !completing && !deleting {
@@ -3823,7 +3850,7 @@ func (u *uiApp) detail(c *ui.Context) {
 							})
 							in := ui.TextInput(c, &u.newChild).Height(28).Grow(1).Placeholder(u.t("app.subtask_hint"))
 							if u.focusSubtask {
-								in.AutoFocus()
+								in.Focus()
 								u.focusSubtask = false
 							}
 							in.OnTextKey(func(k ui.TextKey) bool {
@@ -4064,6 +4091,7 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
+		mygo.App.SetLanguages("zh-Hans", "en")
 		mygo.App.SetLocale(i18n.LocaleTag(a.Language))
 
 		atts, err := attachments.New(st, filepath.Join(dir, "blobs"))
@@ -4077,6 +4105,8 @@ func main() {
 			log.Printf("attachments cleanup: %d rows, %d files", rows, files)
 		}
 		u := &uiApp{app: a, attachments: atts, bits: map[string]*ui.Bitmap{}, settingsSection: "general", secrets: keychainSecrets{}}
+		u.installAppMenu()
+		mygo.App.OnLocaleChanged(func(string) { u.installAppMenu() })
 		if a.SyncLast > 0 {
 			u.syncLast = time.UnixMicro(a.SyncLast)
 		}
@@ -4202,5 +4232,21 @@ func main() {
 	installUpdater()
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
+	}
+}
+
+// revealUndoneTodo brings a restored todo back into view, selects it, scrolls
+// its row into sight and returns keyboard focus to that row.
+func (u *uiApp) revealUndoneTodo(id string) {
+	if id == "" {
+		return
+	}
+	if !u.revealTodo(context.Background(), id) {
+		return
+	}
+	u.focusTodoRow = true
+	u.focusTodoRowScroll = true
+	if u.win != nil {
+		u.win.Invalidate()
 	}
 }

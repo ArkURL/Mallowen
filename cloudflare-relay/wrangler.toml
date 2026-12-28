@@ -5,7 +5,7 @@ compatibility_date = "2026-12-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "mallowen-sync"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "b35b4025-afad-439e-9e63-200ab274f8e7"
 migrations_dir = "migrations"
 
 [[r2_buckets]]

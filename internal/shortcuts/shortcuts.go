@@ -12,6 +12,7 @@ import (
 func Defaults() map[string]string {
 	return map[string]string{
 		"add":      "cmd+n",
+		"undo":     "cmd+z",
 		"search":   "cmd+k",
 		"settings": "cmd+,",
 		"sidebar":  "cmd+b",
@@ -79,6 +80,89 @@ func From(mods ui.Modifiers, key ui.Key) string {
 	}
 	if mods&ui.Cmd != 0 {
 		parts = append(parts, "cmd")
+	}
+	parts = append(parts, name)
+	return strings.Join(parts, "+")
+}
+
+// Accelerator formats a binding as a mygo menu accelerator, such as
+// "Cmd+Shift+N" or "Cmd+Enter", or "" when the binding is not a shortcut.
+func Accelerator(binding string) string {
+	mods, key, ok := Parse(binding)
+	if !ok {
+		return ""
+	}
+	name := keyName(key)
+	if name == "" {
+		return ""
+	}
+	switch key {
+	case ui.KeyEnter:
+		name = "Enter"
+	case ui.KeyBackspace:
+		name = "Backspace"
+	case ui.KeyTab:
+		name = "Tab"
+	case ui.KeySpace:
+		name = "Space"
+	case ui.KeyEscape:
+		name = "Escape"
+	case ui.KeyDelete:
+		name = "Delete"
+	case ui.KeyLeft:
+		name = "Left"
+	case ui.KeyRight:
+		name = "Right"
+	case ui.KeyUp:
+		name = "Up"
+	case ui.KeyDown:
+		name = "Down"
+	case ui.KeyHome:
+		name = "Home"
+	case ui.KeyEnd:
+		name = "End"
+	case ui.KeyPageUp:
+		name = "PageUp"
+	case ui.KeyPageDown:
+		name = "PageDown"
+	case ui.KeyComma:
+		name = ","
+	case ui.KeyPeriod:
+		name = "."
+	case ui.KeySlash:
+		name = "/"
+	case ui.KeyMinus:
+		name = "-"
+	case ui.KeyEqual:
+		name = "="
+	case ui.KeySemicolon:
+		name = ";"
+	case ui.KeyQuote:
+		name = "'"
+	case ui.KeyBracketLeft:
+		name = "["
+	case ui.KeyBracketRight:
+		name = "]"
+	case ui.KeyBackslash:
+		name = "\\"
+	case ui.KeyBackquote:
+		name = "`"
+	}
+	if key >= ui.KeyA && key <= ui.KeyZ {
+		name = strings.ToUpper(name)
+	}
+	parts := make([]string, 0, 5)
+	if mods&ui.Cmd != 0 {
+		parts = append(parts, "Cmd")
+	}
+	if mods&ui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if mods&ui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if mods&ui.Shift != 0 {
+		parts = append(parts, "Shift")
 	}
 	parts = append(parts, name)
 	return strings.Join(parts, "+")
