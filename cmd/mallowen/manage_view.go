@@ -85,7 +85,7 @@ func (u *uiApp) manageView(c *ui.Context) {
 		}
 		card := ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Background(c.Theme().Surface).Border(1, c.Theme().Border).Radius(12).Padding(4, 4)
 		card.Children(func() {
-			ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Children(func() {
+			ui.Scroll(c).Grow(1).AlignSelf(ui.Stretch).Scrollbars(u.scrollBarsOn()).ScrollbarStyle(u.scrollbarStyle(c)).HandleInput(u.scrollInput).Children(func() {
 				ui.Column(c).Children(func() {
 					switch u.manageTab {
 					case 1:

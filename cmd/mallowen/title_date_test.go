@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -137,9 +138,12 @@ func TestTitleEditParsesDate(t *testing.T) {
 	}
 	id := u.app.AllTodos[0].ID
 
-	u.saveTitleNow(id, "12月28日 写报告")
+	day := time.Now().AddDate(0, 0, 10)
+	next := day.AddDate(0, 0, 1)
+	dateText := func(t time.Time) string { return fmt.Sprintf("%d月%d日", t.Month(), t.Day()) }
+	u.saveTitleNow(id, dateText(day)+" 写报告")
 	todo := u.locateTodo(id)
-	want := titleDateAt(2026, 12, 28, 23, 59, 59)
+	want := titleDateAt(day.Year(), day.Month(), day.Day(), 23, 59, 59)
 	if todo == nil || todo.DueAt != want.UnixMicro() {
 		t.Fatalf("due after title edit = %+v, want %s", todo, want)
 	}
@@ -147,19 +151,19 @@ func TestTitleEditParsesDate(t *testing.T) {
 		t.Fatalf("title = %q, want date stripped", todo.Title)
 	}
 
-	manual := titleDateAt(2026, 12, 30, 10, 0, 0)
+	manual := want.AddDate(0, 0, 2).Add(10 * time.Hour)
 	if err := u.app.SetDue(ctx, id, manual); err != nil {
 		t.Fatal(err)
 	}
-	u.saveTitleNow(id, "12月28日 写报告（改）")
+	u.saveTitleNow(id, dateText(day)+" 写报告（改）")
 	todo = u.locateTodo(id)
 	if todo == nil || todo.DueAt != manual.UnixMicro() {
 		t.Fatalf("manual due overwritten by unchanged title date: %+v", todo)
 	}
 
-	u.saveTitleNow(id, "12月29日 写报告（改）")
+	u.saveTitleNow(id, dateText(next)+" 写报告（改）")
 	todo = u.locateTodo(id)
-	want = titleDateAt(2026, 12, 29, 23, 59, 59)
+	want = titleDateAt(next.Year(), next.Month(), next.Day(), 23, 59, 59)
 	if todo == nil || todo.DueAt != want.UnixMicro() {
 		t.Fatalf("due after changing title date = %+v, want %s", todo, want)
 	}

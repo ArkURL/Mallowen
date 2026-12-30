@@ -564,6 +564,21 @@ func (a *App) SetDue(ctx context.Context, id string, due time.Time) error {
 	return a.Reload(ctx)
 }
 
+// DuplicateTodo copies a todo with its subtree, notes, tags, schedule and
+// comments, places the copy right after the original and selects it.
+func (a *App) DuplicateTodo(ctx context.Context, id string) (string, error) {
+	newID, err := a.store.DuplicateTodo(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	a.SelectedTodo = newID
+	a.Status = "status.todo_duplicated"
+	if err := a.Reload(ctx); err != nil {
+		return "", err
+	}
+	return newID, nil
+}
+
 func (a *App) DeleteTodo(ctx context.Context, id string) error {
 	_, err := a.DeleteTodoWithUndo(ctx, id)
 	return err
